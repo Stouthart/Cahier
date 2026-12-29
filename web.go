@@ -1,0 +1,1391 @@
+package main
+
+import (
+	"bytes"
+	"cmp"
+	"compress/gzip"
+	"crypto/rand"
+	"embed"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"hash/fnv"
+	"html/template"
+	"io"
+	"io/fs"
+	"log"
+	"mime"
+	"net/http"
+	"net/url"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+//go:embed web
+var webFS embed.FS
+
+const (
+	pageSize = 60
+	// The pages have no script, but for a note's and the editor's: a note's page may load /static/note.js (a click on
+	// its words opens the editor there), the editor's /static/editor.js, and give the styles the editor makes the
+	// nonce its page has (editCSP).
+	csp = "default-src 'self'; img-src * data: blob:; script-src 'none'; base-uri 'none'; form-action 'self'; " +
+		"frame-ancestors 'none'"
+	noteCSP = "default-src 'self'; img-src * data: blob:; script-src 'self'; base-uri 'none'; form-action 'self'; " +
+		"frame-ancestors 'none'"
+	editCSP = "default-src 'self'; img-src * data: blob:; script-src 'self'; style-src 'self' 'nonce-%s'; " +
+		"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
+
+type web struct {
+	v             *vault
+	tpl           *template.Template
+	static        http.Handler
+	favicon       []byte
+	assetHash     string            // all static files' hash, in their addresses, so a new build's isn't cached
+	etags         map[string]string // each static file's own hash, by its name: its ETag
+	gz            map[string][]byte // the static files of a text type, compressed once, by name
+	auth          *auth             // the login; nil: none, as in the tests that don't test it
+	secureCookies bool
+}
+
+// page is what every template gets.
+type page struct {
+	Title  string
+	Parent string // the page above this one in the breadcrumb: a note's folder, a section's notebook; "" for none
+	Up     string // where Parent links
+	V      string
+	Theme  string
+	Nonce  string // the editor's page: the nonce its styles take
+	Path   string // the list's own address, without its page
+	Here   string // this page's address, for the forms on it to come back to
+	Back   string // where a back arrow goes
+	List   bool   // the browser shows the notes as a list, not as cards (Settings, or the header's toggle)
+
+	// Where this page is, in the sidebar and the tabs.
+	All      bool
+	Folder   string // the folder shown or searched, "" for none
+	Pinned   bool
+	Todo     bool
+	Tags     bool // a tag's page
+	Tag      string
+	Trash    bool
+	Search   bool
+	Query    string
+	Settings bool // Settings or the notebooks page
+
+	// The sidebar.
+	Books    []book
+	Total    int // every note
+	PinnedN  int
+	OpenN    int // the checkboxes not ticked, in every note
+	TrashN   int
+	TagList  []tagRow
+	NextChip string
+	PrevChip string
+
+	// A list of notes.
+	Cards []card
+	Count int
+	From  int
+	To    int
+	Newer string
+	Older string
+	NewIn string // the folder New note makes its note in
+
+	// A note, and its editor.
+	N       *noteView
+	Doc     template.HTML
+	Text    string
+	Ver     string
+	Folders []folderOpt
+	Colors  []string
+
+	Groups  []todoGroup
+	Trashed []trashRow
+	Stats   stats
+
+	Note  string // a short confirmation after a change
+	Err   string // what went wrong
+	Setup setupView
+	Sec   secView
+}
+
+// book is a folder's row in the sidebar or the notebooks page: a notebook, with its sections under it.
+type book struct {
+	Dir      string
+	Name     string
+	Addr     string
+	Count    int // its notes, those in its sections too
+	On       bool
+	Open     bool // a section of it is the page: its sections show
+	Sections []book
+}
+
+type tagRow struct {
+	Name  string
+	Addr  string
+	Count int
+	On    bool
+}
+
+// card is a note in a list.
+type card struct {
+	Key     string // the path without .md, as the forms send it
+	Addr    string
+	Title   string
+	Where   string // its folder's name, "" at the top
+	WhereAt string
+	Mod     int64
+	Excerpt string
+	Image   string
+	Color   string
+	Pinned  bool
+	Open    int // checkboxes not ticked
+	Done    int
+}
+
+type noteView struct {
+	*note
+	Key        string // the path without .md, as the forms send it
+	FileBase   string // where its relative pictures are: /file/ and its folder
+	Addr       string
+	EditAddr   string
+	AttachAddr string
+	TagRows    []tagRow
+	Open       int
+}
+
+type folderOpt struct {
+	Dir   string
+	Label string
+	On    bool
+}
+
+type todoGroup struct {
+	ID    string
+	Note  card
+	Ver   string
+	Tasks []task
+}
+
+type trashRow struct {
+	trashed
+	Key  string // its path without .md, as the forms send it
+	Left string // how long it stays
+}
+
+type stats struct {
+	Notes, Books, Words, Open int
+	Bytes                     int64
+}
+
+// SettingsLink is the way to Settings, with a way back to this page; on Settings itself, that way back.
+func (p page) SettingsLink() string {
+	if p.Path == "/settings" {
+		return p.Back
+	}
+	return "/settings?back=" + url.QueryEscape(cmp.Or(p.Here, p.Path, "/"))
+}
+
+func newWeb(v *vault) *web {
+	tpl := template.Must(template.New("").Funcs(template.FuncMap{
+		"age": age, "ago": ago, "num": num, "size": size,
+		"version": func() string { return appVersion },
+		"dict": func(kv ...any) map[string]any { // a template's several values: (dict "P" . "ID" "side")
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[kv[i].(string)] = kv[i+1]
+			}
+			return m
+		},
+	}).ParseFS(webFS, "web/*.html"))
+	static, err := fs.Sub(webFS, "web/static")
+	if err != nil {
+		panic(err)
+	}
+	h := fnv.New32a()
+	etags := map[string]string{}
+	gz := map[string][]byte{}
+	if err := fs.WalkDir(static, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := fs.ReadFile(static, p)
+		h.Write([]byte(p))
+		h.Write(b)
+		one := fnv.New32a()
+		one.Write(b)
+		etags[p] = fmt.Sprintf("%08x", one.Sum32())
+		if compressible(mime.TypeByExtension(path.Ext(p))) {
+			var out bytes.Buffer
+			z, _ := gzip.NewWriterLevel(&out, gzip.BestCompression)
+			z.Write(b)
+			z.Close()
+			gz[p] = out.Bytes()
+		}
+		return err
+	}); err != nil {
+		panic(err)
+	}
+	favicon, err := fs.ReadFile(static, "favicon.png")
+	if err != nil {
+		panic(err)
+	}
+	return &web{v: v, tpl: tpl, static: http.FileServerFS(static), favicon: favicon,
+		assetHash: fmt.Sprintf("%08x", h.Sum32()), etags: etags, gz: gz}
+}
+
+func (w *web) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", w.list)
+	mux.HandleFunc("GET /pinned", w.list)
+	mux.HandleFunc("GET /f/{dir...}", w.list)
+	mux.HandleFunc("GET /tag/{tag...}", w.list)
+	mux.HandleFunc("GET /search", w.list)
+	mux.HandleFunc("GET /todo", w.todo)
+	mux.HandleFunc("GET /trash", w.trash)
+	mux.HandleFunc("POST /trash/restore", w.restore)
+	mux.HandleFunc("POST /trash/purge", w.purge)
+	mux.HandleFunc("GET /n/{note...}", w.show)
+	mux.HandleFunc("GET /edit/{note...}", w.edit)
+	mux.HandleFunc("POST /edit/{note...}", w.save)
+	mux.HandleFunc("POST /attach/{note...}", w.attach)
+	mux.HandleFunc("GET /file/{file...}", w.file)
+	mux.HandleFunc("POST /new", w.newNote)
+	mux.HandleFunc("POST /tick", w.tick)
+	mux.HandleFunc("POST /pin", w.pin)
+	mux.HandleFunc("POST /color", w.color)
+	mux.HandleFunc("POST /move", w.move)
+	mux.HandleFunc("POST /remove", w.remove)
+	mux.HandleFunc("GET /notebooks", w.notebooks)
+	mux.HandleFunc("POST /notebooks/add", w.addBook)
+	mux.HandleFunc("POST /notebooks/rename", w.renameBook)
+	mux.HandleFunc("POST /notebooks/remove", w.removeBook)
+	mux.HandleFunc("GET /settings", w.settings)
+	mux.HandleFunc("POST /settings/theme", w.setTheme)
+	mux.HandleFunc("POST /settings/view", w.setView)
+	if w.auth != nil {
+		mux.HandleFunc("GET /login", w.login)
+		mux.HandleFunc("POST /login", w.login)
+		mux.HandleFunc("GET /setup", w.setup)
+		mux.HandleFunc("POST /setup", w.setup)
+		mux.HandleFunc("POST /logout", w.logout)
+		mux.HandleFunc("POST /settings/password", w.changePassword)
+	}
+	files := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") == w.assetHash {
+			rw.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			rw.Header().Set("Cache-Control", "public, max-age=86400")
+		}
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		if tag, ok := w.etags[name]; ok {
+			rw.Header().Set("ETag", `W/"`+tag+`"`)
+		}
+		// The scripts and style sheets as compressed at the start, at the best level: no file is compressed again
+		// for each browser.
+		if b, ok := w.gz[name]; ok && r.Header.Get("Range") == "" && acceptsGzip(strings.Join(r.Header.Values("Accept-Encoding"), ",")) {
+			rw.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+			rw.Header().Set("Content-Encoding", "gzip")
+			rw.Header().Set("Content-Length", strconv.Itoa(len(b))) // ServeContent leaves it out with an encoding
+			http.ServeContent(rw, r, "", time.Time{}, bytes.NewReader(b))
+			return
+		}
+		w.static.ServeHTTP(rw, r)
+	})
+	mux.Handle("GET /static/{file}", http.StripPrefix("/static", files))
+	mux.HandleFunc("GET /favicon.ico", func(rw http.ResponseWriter, r *http.Request) {
+		hd := rw.Header()
+		hd.Set("Content-Type", "image/png")
+		hd.Set("Cache-Control", "public, max-age=86400")
+		hd.Set("ETag", `W/"`+w.etags["favicon.png"]+`"`) // as /static's
+		http.ServeContent(rw, r, "", time.Time{}, bytes.NewReader(w.favicon))
+	})
+	mux.HandleFunc("GET /", home)
+	return headers(http.NewCrossOriginProtection().Handler(w.guard(limitForms(gzipped(mux)))))
+}
+
+const maxForm = 64 << 10
+
+// limitForms reads every posted form whole before its handler does, as Courant's smallForms: 64 KB at most, but a
+// note's text (the editor's), which may be maxNote and more as a form encodes it, and an upload, which its handler
+// reads itself.
+func limitForms(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/attach/") {
+			limit := int64(maxForm)
+			if strings.HasPrefix(r.URL.Path, "/edit/") {
+				limit = 3*maxNote + maxForm // %XX for each byte at worst
+			}
+			r.Body = http.MaxBytesReader(rw, r.Body, limit)
+			err := r.ParseForm()
+			if err == nil {
+				if err = r.ParseMultipartForm(limit); errors.Is(err, http.ErrNotMultipart) {
+					err = nil
+				}
+			}
+			if err == nil {
+				_, err = io.Copy(io.Discard, r.Body)
+			}
+			_, tooLarge := errors.AsType[*http.MaxBytesError](err)
+			switch {
+			case tooLarge:
+				http.Error(rw, "That form is too large.", http.StatusRequestEntityTooLarge)
+				return
+			case err != nil:
+				http.Error(rw, "Bad form.", http.StatusBadRequest)
+				return
+			}
+		}
+		h.ServeHTTP(rw, r)
+	})
+}
+
+// headers adds Courant's security headers to every response; the editor's page sets its own CSP (edit).
+func headers(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		hd := rw.Header()
+		hd.Set("Content-Security-Policy", csp)
+		hd.Set("Referrer-Policy", "same-origin")
+		hd.Set("X-Content-Type-Options", "nosniff")
+		hd.Set("Cross-Origin-Resource-Policy", "same-origin")
+		hd.Set("Cross-Origin-Opener-Policy", "same-origin")
+		if r.TLS != nil {
+			hd.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		h.ServeHTTP(rw, r)
+	})
+}
+
+// side fills in what the sidebar and the tabs show on every page: the notebooks with their sections and counts, the
+// counts of Pinned, Todo and Trash, and the tags.
+func (w *web) side(p *page) []*note {
+	notes, t := w.v.index()
+	counts := t.inDir
+	p.Total, p.PinnedN, p.OpenN = len(notes), t.pinned, t.open
+	p.TrashN = w.v.trashCount()
+	var books []book
+	for _, d := range w.v.folderList() {
+		parts := strings.Split(d, "/")
+		b := book{Dir: d, Name: parts[len(parts)-1], Addr: folderAddr(d), Count: counts[d], On: d == p.Folder}
+		switch len(parts) {
+		case 1:
+			books = append(books, b)
+		case 2:
+			if i := len(books) - 1; i >= 0 && books[i].Dir == parts[0] {
+				if b.On || strings.HasPrefix(p.Folder, d+"/") {
+					books[i].Open, b.On = true, true
+				}
+				books[i].Sections = append(books[i].Sections, b)
+			}
+		default: // deeper: its section's, as far as the sidebar goes
+			if i := len(books) - 1; i >= 0 && b.On {
+				books[i].Open = true
+			}
+		}
+	}
+	// The Inbox first, as the place new things land; the rest A to Z.
+	slices.SortStableFunc(books, func(a, b book) int {
+		return cmp.Compare(boolInt(b.Dir == inboxDir), boolInt(a.Dir == inboxDir))
+	})
+	for i := range books {
+		if strings.HasPrefix(p.Folder, books[i].Dir+"/") && !books[i].Open {
+			books[i].Open = true
+		}
+	}
+	p.Books = books
+	p.TagList = slices.Clone(t.tags)
+	if p.Tags {
+		if i, ok := slices.BinarySearchFunc(p.TagList, p.Tag, func(r tagRow, s string) int { return cmp.Compare(r.Name, s) }); ok {
+			p.TagList[i].On = true
+		}
+	}
+	p.NextChip, p.PrevChip = neighbors(p)
+	return notes
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// neighbors are the lists either side of this one in the sidebar's order, for the keys K and J: All, the notebooks,
+// then Pinned, Todo, the tags and Trash. A section's page counts as its notebook's, a note's not at all.
+func neighbors(p *page) (next, prev string) {
+	order := []string{"/"}
+	i := -1
+	if p.All {
+		i = 0
+	}
+	for _, b := range p.Books {
+		if b.On || strings.HasPrefix(p.Folder, b.Dir+"/") {
+			i = len(order)
+		}
+		order = append(order, b.Addr)
+	}
+	add := func(addr string, on bool) {
+		if on {
+			i = len(order)
+		}
+		order = append(order, addr)
+	}
+	add("/pinned", p.Pinned)
+	add("/todo", p.Todo)
+	for _, t := range p.TagList {
+		add(t.Addr, t.On)
+	}
+	add("/trash", p.Trash)
+	if i < 0 || p.Search || p.N != nil {
+		return "", ""
+	}
+	if i+1 < len(order) {
+		next = order[i+1]
+	}
+	if i > 0 {
+		prev = order[i-1]
+	}
+	return next, prev
+}
+
+// keyOf is a note's path without .md: what an address and a form name it by.
+func keyOf(p string) string { return strings.TrimSuffix(p, ".md") }
+
+func noteAddr(p string) string { return "/n/" + escapePath(strings.TrimSuffix(p, path.Ext(p))) }
+
+func editAddr(p string) string { return "/edit/" + escapePath(strings.TrimSuffix(p, path.Ext(p))) }
+
+func folderAddr(d string) string {
+	if d == "" {
+		return "/"
+	}
+	return "/f/" + escapePath(d)
+}
+
+// lastName is a folder's own name, the last of its path.
+func lastName(d string) string { return d[strings.LastIndexByte(d, '/')+1:] }
+
+func toCard(n *note) card {
+	c := card{Key: keyOf(n.Path), Addr: noteAddr(n.Path), Title: n.Title, Mod: n.Mod.Unix(), Excerpt: n.Excerpt,
+		Image: n.Image, Color: n.Color, Pinned: n.Pinned}
+	if n.Dir != "" {
+		c.Where, c.WhereAt = lastName(n.Dir), folderAddr(n.Dir)
+	}
+	for _, t := range n.Tasks {
+		if t.Done {
+			c.Done++
+		} else {
+			c.Open++
+		}
+	}
+	return c
+}
+
+// list is a list of notes as cards: All (the pinned first), a notebook or section (its notes and its sections'),
+// Pinned, a tag's, and a search's.
+func (w *web) list(rw http.ResponseWriter, r *http.Request) {
+	notes := w.v.all()
+	p := page{Title: "All", Path: r.URL.Path, Here: r.URL.RequestURI(), List: listView(r)}
+	keep := func(*note) bool { return true }
+	switch {
+	case r.URL.Path == "/":
+		p.All = true
+		notes = slices.Clone(notes) // all's own order is every page's
+		slices.SortStableFunc(notes, func(a, b *note) int { return cmp.Compare(boolInt(b.Pinned), boolInt(a.Pinned)) })
+	case r.URL.Path == "/pinned":
+		p.Pinned, p.Title = true, "Pinned"
+		keep = func(n *note) bool { return n.Pinned }
+	case r.URL.Path == "/search":
+		q := r.URL.Query()
+		p.Search, p.Title, p.Query = true, "Search", strings.TrimSpace(q.Get("q"))
+		if len(p.Query) > 200 {
+			http.Error(rw, "Bad search.", http.StatusBadRequest)
+			return
+		}
+		if d, ok := cleanDir(q.Get("folder")); ok && w.v.hasFolder(d) {
+			p.Folder = d
+		}
+		p.Back = localPath(cmp.Or(q.Get("back"), "/"))
+		p.Path = "/search?" + url.Values{"q": {p.Query}, "folder": {p.Folder}, "back": {p.Back}}.Encode()
+		words := strings.Fields(strings.ToLower(p.Query))
+		if len(words) == 0 {
+			keep = func(*note) bool { return false }
+			break
+		}
+		keep = func(n *note) bool {
+			if p.Folder != "" && !within(n.Path, p.Folder) {
+				return false
+			}
+			for _, wd := range words {
+				if t, ok := strings.CutPrefix(wd, "#"); ok && t != "" {
+					if !hasTag(n, t) {
+						return false
+					}
+				} else if !strings.Contains(n.Plain, wd) {
+					return false
+				}
+			}
+			return true
+		}
+	case strings.HasPrefix(r.URL.Path, "/tag/"):
+		p.Tags, p.Tag = true, strings.ToLower(r.PathValue("tag"))
+		p.Title = "#" + p.Tag
+		p.Path = "/tag/" + escapePath(p.Tag)
+		keep = func(n *note) bool {
+			return hasTag(n, p.Tag)
+		}
+	default:
+		d, ok := cleanDir(r.PathValue("dir"))
+		if !ok || d == "" || !w.v.hasFolder(d) {
+			home(rw, r)
+			return
+		}
+		p.Folder, p.Title, p.NewIn = d, lastName(d), d
+		p.Path = folderAddr(d)
+		if up := dirOf(d); up != "" {
+			p.Parent, p.Up = lastName(up), folderAddr(up)
+		}
+		keep = func(n *note) bool { return within(n.Path, d) }
+	}
+	w.side(&p)
+	var shown []*note
+	for _, n := range notes {
+		if keep(n) {
+			shown = append(shown, n)
+		}
+	}
+	from, to, ok := p.paginate(rw, r, len(shown))
+	if !ok {
+		return
+	}
+	for _, n := range shown[from:to] {
+		p.Cards = append(p.Cards, toCard(n))
+	}
+	w.render(rw, r, "index", p)
+}
+
+// paginate is the page of count items the address asks for (?page=), from and to, with its pager; a page past the
+// last (any number, however large) goes to the first, and ok is false.
+func (p *page) paginate(rw http.ResponseWriter, r *http.Request, count int) (from, to int, ok bool) {
+	p.Count = count
+	pg, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pg = max(pg, 1)
+	if pg-1 > max(count-1, 0)/pageSize {
+		http.Redirect(rw, r, p.Path, http.StatusFound)
+		return 0, 0, false
+	}
+	from = (pg - 1) * pageSize
+	to = from + min(pageSize, count-from)
+	p.From, p.To = from+1, to
+	if pg > 1 {
+		p.Newer = pageAt(p.Path, pg-1)
+	}
+	if to < count {
+		p.Older = pageAt(p.Path, pg+1)
+	}
+	return from, to, true
+}
+
+// hasTag is whether a note has tag t, or one under it (t/…).
+func hasTag(n *note, t string) bool {
+	return slices.ContainsFunc(n.Tags, func(x string) bool { return x == t || within(x, t) })
+}
+
+// within is whether a path (or tag) is under d: d/….
+func within(p, d string) bool { return len(p) > len(d) && p[len(d)] == '/' && strings.HasPrefix(p, d) }
+
+// pageAt is page n of a list.
+func pageAt(path string, n int) string {
+	if n <= 1 {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "page=" + strconv.Itoa(n)
+}
+
+// noteFrom is the note an address names, or nil with the answer given: a note that isn't there goes home.
+func (w *web) noteFrom(rw http.ResponseWriter, r *http.Request, value string) *note {
+	p, ok := notePath(value)
+	if !ok {
+		home(rw, r)
+		return nil
+	}
+	n := w.v.get(p)
+	if n == nil {
+		home(rw, r)
+		return nil
+	}
+	return n
+}
+
+func (w *web) view(n *note) *noteView {
+	key := keyOf(n.Path)
+	nv := &noteView{note: n, Key: key, Addr: noteAddr(n.Path), EditAddr: editAddr(n.Path),
+		AttachAddr: "/attach/" + escapePath(key), FileBase: "/file/"}
+	if n.Dir != "" {
+		nv.FileBase += escapePath(n.Dir) + "/"
+	}
+	for _, t := range n.Tags {
+		nv.TagRows = append(nv.TagRows, tagRow{Name: t, Addr: "/tag/" + escapePath(t)})
+	}
+	for _, t := range n.Tasks {
+		if !t.Done {
+			nv.Open++
+		}
+	}
+	return nv
+}
+
+// show is a note's page, rendered; an address under a note's folder that's a file (a picture an HTML <img> in a
+// note links relatively) is that file.
+func (w *web) show(rw http.ResponseWriter, r *http.Request) {
+	var n *note
+	if p, ok := notePath(r.PathValue("note")); ok {
+		n = w.v.get(p)
+	}
+	if n == nil {
+		// Raw HTML in a note can hold a relative src the link fixer never sees: serve the file it names, if it's there.
+		if !w.serveFile(rw, r, r.PathValue("note")) {
+			home(rw, r)
+		}
+		return
+	}
+	pg := page{Title: n.Title, Path: noteAddr(n.Path), Here: r.URL.RequestURI(), Folder: n.Dir}
+	if n.Dir != "" {
+		pg.Parent, pg.Up = lastName(n.Dir), folderAddr(n.Dir)
+	}
+	pg.Back = localPath(cmp.Or(r.URL.Query().Get("back"), folderAddr(n.Dir)))
+	if pg.Back == pg.Path {
+		pg.Back = folderAddr(n.Dir)
+	}
+	w.side(&pg)
+	pg.N = w.view(n)
+	if !n.Big { // a big one's page says so, and no more
+		rw.Header().Set("Content-Security-Policy", noteCSP)
+		b, err := w.v.readFile(n.Path)
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+		pg.Ver = version(b)
+		_, body := splitFront(string(b))
+		pg.Doc = render([]byte(body), n.Dir)
+	}
+	w.render(rw, r, "note", pg)
+}
+
+// didSay is what a page says after a change came back to it (did=), and didWrong what went wrong: the words are
+// here, never in the address, which can only name them.
+var (
+	didSay = map[string]string{"moved": "Moved.", "renamed": "Renamed.", "restored": "Restored from the Trash.",
+		"colored": "Color changed.", "pinned": "Pinned.", "purged": "Deleted for good.", "added": "Added.",
+		"removed": "Removed.", "trashed": "Moved to the Trash."}
+	didWrong = map[string]string{"conflict": "This note changed since its page was opened. Here it is as it is now."}
+)
+
+// edit is a note's editor: its text in a form that saves it, which the editor's script (editor.js) turns into one
+// that shows it rendered as it's typed, and saves by itself. Without the script it's the form, with its Save.
+func (w *web) edit(rw http.ResponseWriter, r *http.Request) {
+	n := w.noteFrom(rw, r, r.PathValue("note"))
+	if n == nil {
+		return
+	}
+	if n.Big { // not read, so not edited here: its page says why
+		http.Redirect(rw, r, noteAddr(n.Path), http.StatusSeeOther)
+		return
+	}
+	text, ver, err := w.v.text(n.Path)
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	w.editPage(rw, r, n, text, ver, "", http.StatusOK)
+}
+
+func (w *web) editPage(rw http.ResponseWriter, r *http.Request, n *note, text, ver, problem string, status int) {
+	p := page{Title: n.Title, Path: editAddr(n.Path), Here: editAddr(n.Path), Folder: n.Dir, Text: text, Ver: ver,
+		Back: noteAddr(n.Path), Err: problem, Colors: colors}
+	if n.Dir != "" {
+		p.Parent, p.Up = lastName(n.Dir), folderAddr(n.Dir)
+	}
+	w.side(&p)
+	p.N = w.view(n)
+	p.Folders = []folderOpt{{Dir: "", Label: "No notebook", On: n.Dir == ""}}
+	for _, d := range w.v.folderList() {
+		p.Folders = append(p.Folders, folderOpt{Dir: d, Label: strings.ReplaceAll(d, "/", " › "), On: d == n.Dir})
+	}
+	var b [16]byte
+	rand.Read(b[:])
+	p.Nonce = base64.RawStdEncoding.EncodeToString(b[:])
+	rw.Header().Set("Content-Security-Policy", fmt.Sprintf(editCSP, p.Nonce))
+	w.renderStatus(rw, r, "edit", p, status)
+}
+
+// save writes the editor's text, if the note is still as it was opened (ver). The script's saves (X-Cahier-Save)
+// get JSON: the new version, or 409 and why; the form's go on to the note, or back to the editor with what happened.
+func (w *web) save(rw http.ResponseWriter, r *http.Request) {
+	auto := r.Header.Get("X-Cahier-Save") == "1"
+	p, ok := notePath(r.PathValue("note"))
+	if !ok {
+		http.Error(rw, "Bad note.", http.StatusBadRequest)
+		return
+	}
+	text := strings.ReplaceAll(r.PostFormValue("text"), "\r\n", "\n")
+	ver, err := w.v.save(p, text, r.PostFormValue("ver"))
+	var ve vaultError
+	if auto {
+		rw.Header().Set("Content-Type", "application/json")
+		rw.Header().Set("Cache-Control", "no-store")
+		switch {
+		case err == nil:
+			json.NewEncoder(rw).Encode(map[string]string{"ver": ver})
+		case errors.Is(err, errConflict):
+			rw.WriteHeader(http.StatusConflict)
+			json.NewEncoder(rw).Encode(map[string]string{"error": "This note changed elsewhere since you opened it, so it isn't saved here. Copy what you typed, then reload."})
+		case errors.Is(err, errNotFound):
+			rw.WriteHeader(http.StatusNotFound)
+			json.NewEncoder(rw).Encode(map[string]string{"error": "This note isn't there any more: it was moved or removed elsewhere."})
+		case errors.As(err, &ve):
+			rw.WriteHeader(http.StatusUnprocessableEntity)
+			json.NewEncoder(rw).Encode(map[string]string{"error": ve.Error()})
+		default:
+			log.Print(err)
+			rw.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(rw).Encode(map[string]string{"error": "Not saved: something went wrong; the log has the details."})
+		}
+		return
+	}
+	switch {
+	case err == nil:
+		http.Redirect(rw, r, noteAddr(p), http.StatusSeeOther)
+	case errors.Is(err, errConflict):
+		n := w.v.get(p)
+		if n == nil {
+			home(rw, r)
+			return
+		}
+		_, cur, terr := w.v.text(p)
+		if terr != nil {
+			w.fail(rw, terr)
+			return
+		}
+		w.editPage(rw, r, n, text, cur, "This note changed elsewhere since you opened it. What you typed is below: saving it now replaces the other change.", http.StatusConflict)
+	case errors.Is(err, errNotFound):
+		home(rw, r)
+	case errors.As(err, &ve):
+		if n := w.v.get(p); n != nil {
+			w.editPage(rw, r, n, text, r.PostFormValue("ver"), ve.Error(), http.StatusUnprocessableEntity)
+		} else {
+			http.Error(rw, ve.Error(), http.StatusUnprocessableEntity)
+		}
+	default:
+		w.fail(rw, err)
+	}
+}
+
+// attach keeps a file dropped or pasted into the editor in the note's attachments folder, and answers with the
+// link the editor puts in the text.
+func (w *web) attach(rw http.ResponseWriter, r *http.Request) {
+	p, ok := notePath(r.PathValue("note"))
+	rw.Header().Set("Content-Type", "application/json")
+	answer := func(status int, msg string) {
+		rw.WriteHeader(status)
+		json.NewEncoder(rw).Encode(map[string]string{"error": msg})
+	}
+	if !ok {
+		answer(http.StatusBadRequest, "Bad note.")
+		return
+	}
+	r.Body = http.MaxBytesReader(rw, r.Body, maxAttach+maxForm)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		answer(http.StatusBadRequest, "Bad upload.")
+		return
+	}
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			answer(http.StatusBadRequest, "Bad upload.")
+			return
+		}
+		if part.FormName() != "file" {
+			continue
+		}
+		link, err := w.v.attach(p, part.FileName(), part)
+		if err != nil {
+			var ve vaultError
+			if errors.As(err, &ve) {
+				answer(http.StatusUnprocessableEntity, ve.Error())
+				return
+			}
+			if _, big := errors.AsType[*http.MaxBytesError](err); big {
+				answer(http.StatusRequestEntityTooLarge, fmt.Sprintf("A file can be %d MB at most.", maxAttach>>20))
+				return
+			}
+			log.Print(err)
+			answer(http.StatusInternalServerError, "Not kept: something went wrong; the log has the details.")
+			return
+		}
+		ct := part.Header.Get("Content-Type")
+		json.NewEncoder(rw).Encode(map[string]any{"link": strings.ReplaceAll(link, " ", "%20"),
+			"image": strings.HasPrefix(ct, "image/"), "name": path.Base(link)})
+		return
+	}
+}
+
+// file serves a note's picture or attachment.
+func (w *web) file(rw http.ResponseWriter, r *http.Request) {
+	if !w.serveFile(rw, r, r.PathValue("file")) {
+		http.NotFound(rw, r)
+	}
+}
+
+func (w *web) serveFile(rw http.ResponseWriter, r *http.Request, p string) bool {
+	f, info, err := w.v.open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	// What a note holds is the user's, but shown here as a file it mustn't become a page of Cahier's: an SVG or HTML
+	// file opened on its own would run as one. Pictures show inline; everything else downloads.
+	// Its type is set here, never read from the file or the system's list (OpenWrt has none): a script or a page
+	// stays a download, which no page of Cahier's can then run as one either.
+	typ, ok := inlineTypes[strings.ToLower(path.Ext(p))]
+	if !ok {
+		typ = "application/octet-stream"
+		rw.Header().Set("Content-Disposition", "attachment")
+	}
+	rw.Header().Set("Content-Type", typ)
+	rw.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'")
+	rw.Header().Set("Cache-Control", "private, max-age=0")
+	http.ServeContent(rw, r, path.Base(p), info.ModTime(), f)
+	return true
+}
+
+// inlineTypes are the files a note's link shows in the browser, and their types; any other downloads.
+var inlineTypes = map[string]string{
+	".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+	".avif": "image/avif", ".heic": "image/heic", ".bmp": "image/bmp", ".ico": "image/x-icon", ".pdf": "application/pdf",
+	".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "video/mp4", ".mov": "video/quicktime",
+	".txt": "text/plain; charset=utf-8",
+}
+
+// newNote makes an empty note in the folder the list was in (none: the Inbox) and opens it in the editor.
+func (w *web) newNote(rw http.ResponseWriter, r *http.Request) {
+	d, ok := cleanDir(r.PostFormValue("folder"))
+	if !ok {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	if d == "" || !w.v.hasFolder(d) {
+		d = inboxDir
+	}
+	p, err := w.v.create(d, untitled, "")
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	http.Redirect(rw, r, editAddr(p)+"?new=1", http.StatusSeeOther)
+}
+
+// tick turns one checkbox of a note over, from its page or Todo, if the note is as that page had it (ver).
+func (w *web) tick(rw http.ResponseWriter, r *http.Request) {
+	p, ok := notePath(r.PostFormValue("note"))
+	n, err := strconv.Atoi(r.PostFormValue("task"))
+	if !ok || err != nil || n < 0 {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	to := localPath(cmp.Or(r.PostFormValue("back"), noteAddr(p)))
+	err = w.v.change(p, r.PostFormValue("ver"), func(s string) (string, error) {
+		t, ok := tick(s, n)
+		if !ok {
+			return s, errConflict
+		}
+		return t, nil
+	})
+	switch {
+	case err == nil:
+		http.Redirect(rw, r, to, http.StatusSeeOther)
+	case errors.Is(err, errConflict):
+		http.Redirect(rw, r, withQuery(to, "did", "conflict"), http.StatusSeeOther)
+	case errors.Is(err, errNotFound):
+		home(rw, r)
+	default:
+		w.fail(rw, err)
+	}
+}
+
+// withQuery adds key=value to a local address's query.
+func withQuery(addr, key, value string) string {
+	u, err := url.Parse(addr)
+	if err != nil {
+		return addr
+	}
+	q := u.Query()
+	q.Set(key, value)
+	u.RawQuery = q.Encode()
+	return localPath(u.String()) // a path that only decoded to //host is one again now: made local once more
+}
+
+// pin pins a note (on=1) or lets it go (on=0): pinned: true in its front matter.
+func (w *web) pin(rw http.ResponseWriter, r *http.Request) {
+	p, ok := notePath(r.PostFormValue("note"))
+	on := r.PostFormValue("on")
+	if !ok || on != "0" && on != "1" {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	err := w.v.change(p, "", func(s string) (string, error) {
+		if on == "1" {
+			return setFront(s, "pinned", "true"), nil
+		}
+		return setFront(s, "pinned", ""), nil
+	})
+	if errors.Is(err, errNotFound) {
+		home(rw, r)
+		return
+	}
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	http.Redirect(rw, r, localPath(cmp.Or(r.PostFormValue("back"), noteAddr(p))), http.StatusSeeOther)
+}
+
+// color gives a note's card a color, or none.
+func (w *web) color(rw http.ResponseWriter, r *http.Request) {
+	p, ok := notePath(r.PostFormValue("note"))
+	c := r.PostFormValue("color")
+	if !ok || c != "" && !slices.Contains(colors, c) {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	err := w.v.change(p, "", func(s string) (string, error) { return setFront(s, "color", c), nil })
+	if errors.Is(err, errNotFound) {
+		home(rw, r)
+		return
+	}
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	http.Redirect(rw, r, editAddr(p)+"?did=colored", http.StatusSeeOther)
+}
+
+// move gives a note another title, notebook, or both, from its editor's Note card.
+func (w *web) move(rw http.ResponseWriter, r *http.Request) {
+	p, ok := notePath(r.PostFormValue("note"))
+	d, dok := cleanDir(r.PostFormValue("folder"))
+	if !ok || !dok {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	n := w.v.get(p)
+	if n == nil {
+		home(rw, r)
+		return
+	}
+	title := strings.TrimSpace(r.PostFormValue("title"))
+	to, err := w.v.relocate(p, d, title)
+	var ve vaultError
+	switch {
+	case errors.As(err, &ve):
+		text, ver, terr := w.v.text(p)
+		if terr != nil {
+			w.fail(rw, terr)
+			return
+		}
+		w.editPage(rw, r, n, text, ver, ve.Error(), http.StatusUnprocessableEntity)
+		return
+	case err != nil:
+		w.fail(rw, err)
+		return
+	}
+	did := "renamed"
+	if dirOf(to) != n.Dir {
+		did = "moved"
+	}
+	http.Redirect(rw, r, noteAddr(to)+"?did="+did, http.StatusSeeOther)
+}
+
+// formNote is the note a form names (note=), or false with the answer given.
+func formNote(rw http.ResponseWriter, r *http.Request) (string, bool) {
+	p, ok := notePath(r.PostFormValue("note"))
+	if !ok {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+	}
+	return p, ok
+}
+
+// remove moves a note to the Trash, and goes back to its folder, saying so.
+func (w *web) remove(rw http.ResponseWriter, r *http.Request) {
+	p, ok := formNote(rw, r)
+	if !ok {
+		return
+	}
+	if err := w.v.toTrash(p); err != nil && !errors.Is(err, errNotFound) {
+		w.fail(rw, err)
+		return
+	}
+	to := folderAddr(dirOf(p))
+	http.Redirect(rw, r, withQuery(to, "did", "trashed"), http.StatusSeeOther)
+}
+
+// todo is every checkbox not ticked yet, by note, the last edited first.
+func (w *web) todo(rw http.ResponseWriter, r *http.Request) {
+	p := page{Title: "Todo", Path: "/todo", Here: r.URL.RequestURI(), Todo: true}
+	notes := w.side(&p)
+	from, to, ok := p.paginate(rw, r, p.OpenN)
+	if !ok {
+		return
+	}
+	i := 0
+	for _, n := range notes {
+		var open []task
+		for _, t := range n.Tasks {
+			if t.Done {
+				continue
+			}
+			if i >= from {
+				open = append(open, t)
+			}
+			i++
+			if i == to {
+				break
+			}
+		}
+		if len(open) > 0 {
+			p.Groups = append(p.Groups, todoGroup{ID: "t" + strconv.Itoa(len(p.Groups)), Note: toCard(n), Ver: n.Ver, Tasks: open})
+		}
+		if i == to {
+			break
+		}
+	}
+	w.render(rw, r, "todo", p)
+}
+
+// trash lists the notes in the Trash, the last removed first, with how long each stays.
+func (w *web) trash(rw http.ResponseWriter, r *http.Request) {
+	p := page{Title: "Trash", Path: "/trash", Here: "/trash", Trash: true}
+	w.side(&p)
+	now := time.Now()
+	for _, t := range w.v.trashList() {
+		left := trashFor - now.Sub(t.Since)
+		days := int(left.Hours()/24) + 1
+		s := strconv.Itoa(days) + " days left"
+		if days <= 1 {
+			s = "Goes today"
+		}
+		p.Trashed = append(p.Trashed, trashRow{trashed: t, Key: keyOf(t.Path), Left: s})
+	}
+	w.render(rw, r, "trash", p)
+}
+
+func (w *web) restore(rw http.ResponseWriter, r *http.Request) {
+	p, ok := formNote(rw, r)
+	if !ok {
+		return
+	}
+	to, err := w.v.restore(p)
+	if errors.Is(err, errNotFound) {
+		http.Redirect(rw, r, "/trash", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	http.Redirect(rw, r, noteAddr(to)+"?did=restored", http.StatusSeeOther)
+}
+
+func (w *web) purge(rw http.ResponseWriter, r *http.Request) {
+	p, ok := formNote(rw, r)
+	if !ok {
+		return
+	}
+	if err := w.v.purge(p); err != nil {
+		w.fail(rw, err)
+		return
+	}
+	http.Redirect(rw, r, "/trash?did=purged", http.StatusSeeOther)
+}
+
+// notebooks is the page to add, rename and remove notebooks and their sections, from Settings.
+func (w *web) notebooks(rw http.ResponseWriter, r *http.Request) {
+	p := page{Title: "Notebooks", Parent: "Settings", Up: "/settings", Path: "/notebooks", Here: "/notebooks",
+		Settings: true, Back: "/settings"}
+	w.side(&p)
+	q := r.URL.Query()
+	p.Query = q.Get("open") // the notebook to show open
+	if e, ok := bookErrors[q.Get("err")]; ok {
+		p.Err = e.Error()
+	}
+	w.render(rw, r, "notebooks", p)
+}
+
+// bookErrors are the notebook problems a redirect names by code, never by text: an address can't put words on the page.
+var bookErrors = map[string]vaultError{"name": errBadName, "taken": errTaken, "full": errNotEmpty, "gone": errNotFound}
+
+func bookError(err error) string {
+	for k, e := range bookErrors {
+		if errors.Is(err, e) {
+			return k
+		}
+	}
+	return ""
+}
+
+func (w *web) bookAnswer(rw http.ResponseWriter, r *http.Request, open, did string, err error) {
+	q := url.Values{}
+	if open != "" {
+		q.Set("open", open)
+	}
+	switch {
+	case err != nil && bookError(err) != "":
+		q.Set("err", bookError(err))
+	case err != nil:
+		w.fail(rw, err)
+		return
+	default:
+		q.Set("did", did)
+	}
+	http.Redirect(rw, r, "/notebooks?"+q.Encode(), http.StatusSeeOther)
+}
+
+func (w *web) addBook(rw http.ResponseWriter, r *http.Request) {
+	parent := r.PostFormValue("parent")
+	d, err := w.v.mkdir(parent, r.PostFormValue("name"))
+	open := strings.Split(cmp.Or(parent, d), "/")[0]
+	w.bookAnswer(rw, r, open, "added", err)
+}
+
+func (w *web) renameBook(rw http.ResponseWriter, r *http.Request) {
+	d, err := w.v.renameDir(r.PostFormValue("dir"), r.PostFormValue("name"))
+	w.bookAnswer(rw, r, strings.Split(d, "/")[0], "renamed", err)
+}
+
+func (w *web) removeBook(rw http.ResponseWriter, r *http.Request) {
+	dir := r.PostFormValue("dir")
+	err := w.v.removeDir(dir)
+	open := ""
+	if err != nil || strings.Contains(dir, "/") {
+		open = strings.Split(dir, "/")[0]
+	}
+	w.bookAnswer(rw, r, open, "removed", err)
+}
+
+// settings is the Settings page: the notes in numbers and the way to the notebooks, View, Appearance, Security and
+// the keys.
+func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
+	p := page{Title: "Settings", Path: "/settings", List: listView(r), Settings: true, Here: r.URL.RequestURI(), Back: "/"}
+	if r.URL.Query().Has("back") {
+		p.Back = localPath(r.URL.Query().Get("back"))
+	}
+	if q := r.URL.Query(); q.Has("pw") {
+		p.Sec.Note, p.Sec.Err = pwMessage(q.Get("pw"), q.Get("n"))
+		q.Del("pw")
+		q.Del("n")
+		p.Here = "/settings"
+		if len(q) > 0 {
+			p.Here += "?" + q.Encode()
+		}
+	}
+	if w.auth != nil {
+		p.Sec.On = true
+		_, id, err := w.auth.current()
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+		p.Sec.Browsers = w.auth.ss.count(id, w.auth.now())
+	}
+	notes := w.v.all()
+	w.side(&p)
+	p.Stats.Notes, p.Stats.Open = len(notes), p.OpenN
+	p.Stats.Books = len(p.Books)
+	for _, n := range notes {
+		p.Stats.Words += n.Words
+		p.Stats.Bytes += n.Size
+	}
+	w.render(rw, r, "settings", p)
+}
+
+func (w *web) setTheme(rw http.ResponseWriter, r *http.Request) {
+	switch v := r.FormValue("theme"); v {
+	case "light", "dark":
+		w.setChoice(rw, r, "theme", v)
+	case "system":
+		w.setChoice(rw, r, "theme", "")
+	default:
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	http.Redirect(rw, r, toSettings(r), http.StatusSeeOther)
+}
+
+func (w *web) setView(rw http.ResponseWriter, r *http.Request) {
+	switch r.FormValue("view") {
+	case "list":
+		w.setChoice(rw, r, "view", "list")
+	case "cards":
+		w.setChoice(rw, r, "view", "")
+	default:
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	http.Redirect(rw, r, toSettings(r), http.StatusSeeOther)
+}
+
+func toSettings(r *http.Request) string {
+	if r.Form.Has("back") {
+		return back(r)
+	}
+	return "/settings"
+}
+
+func listView(r *http.Request) bool {
+	c, err := r.Cookie("view")
+	return err == nil && c.Value == "list"
+}
+
+func (w *web) setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {
+	c := &http.Cookie{Name: name, Value: value, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: w.secureCookies || r.TLS != nil, MaxAge: 10 * 365 * 24 * 60 * 60}
+	if value == "" {
+		c.MaxAge = -1
+	}
+	http.SetCookie(rw, c)
+}
+
+// theme is the browser's Appearance choice: "light", "dark", or "" to follow the system.
+func theme(r *http.Request) string {
+	if c, err := r.Cookie("theme"); err == nil && (c.Value == "light" || c.Value == "dark") {
+		return c.Value
+	}
+	return ""
+}
+
+// home answers an address that leads nowhere with All; temporary, so a browser doesn't keep it.
+func home(rw http.ResponseWriter, r *http.Request) { http.Redirect(rw, r, "/", http.StatusFound) }
+
+// back is the form's own page to return to; anything that isn't a local path becomes "/".
+func back(r *http.Request) string { return localPath(r.FormValue("back")) }
+
+// localPath is v if it is an address on this site, else "/": also for the sign-in's way on (next).
+func localPath(v string) string {
+	if !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.ContainsAny(v, "\\\t\r\n") {
+		return "/"
+	}
+	return v
+}
+
+func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, p page) {
+	w.renderStatus(rw, r, name, p, http.StatusOK)
+}
+
+func (w *web) renderStatus(rw http.ResponseWriter, r *http.Request, name string, p page, status int) {
+	p.V, p.Theme = w.assetHash, theme(r)
+	if p.Here == "" {
+		p.Here = r.URL.RequestURI()
+	}
+	if p.Note == "" && p.Err == "" {
+		did := r.URL.Query().Get("did")
+		p.Note, p.Err = didSay[did], didWrong[did]
+	}
+	var buf *bytes.Buffer
+	select {
+	case buf = <-pageBufs:
+		buf.Reset()
+	default:
+		buf = new(bytes.Buffer)
+	}
+	defer func() {
+		select {
+		case pageBufs <- buf:
+		default:
+		}
+	}()
+	if err := w.tpl.ExecuteTemplate(buf, name, p); err != nil {
+		w.fail(rw, err)
+		return
+	}
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rw.Header().Set("Cache-Control", "no-store")
+	rw.WriteHeader(status)
+	rw.Write(buf.Bytes())
+}
+
+// pageBufs keeps a few pages' buffers, grown to a page's size, for the next pages.
+var pageBufs = make(chan *bytes.Buffer, 4)
+
+func (w *web) fail(rw http.ResponseWriter, err error) {
+	log.Print(err)
+	http.Error(rw, "Something went wrong; the log has the details.", http.StatusInternalServerError)
+}
+
+// age is how long ago, as Courant writes it: now, 5m, 3h, 2d, then the date.
+func age(unix int64) string {
+	d := time.Since(time.Unix(unix, 0))
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", d/time.Minute)
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", d/time.Hour)
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd", d/(24*time.Hour))
+	case d < 183*24*time.Hour:
+		return time.Unix(unix, 0).Format("Jan 2")
+	}
+	return time.Unix(unix, 0).Format("Jan 2, 2006")
+}
+
+// ago is age as a phrase: just now, 5m ago, a date.
+func ago(unix int64) string {
+	switch a := age(unix); {
+	case a == "now":
+		return "just now"
+	case time.Since(time.Unix(unix, 0)) < 7*24*time.Hour:
+		return a + " ago"
+	default:
+		return a
+	}
+}
+
+// num writes a count with thousands separators: 1,197.
+func num(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+// size writes a number of bytes as the disk's maker counts them: 512 bytes, 18 kB, 9.5 MB.
+func size(n int64) string {
+	if n < 1000 {
+		return strconv.FormatInt(n, 10) + " bytes"
+	}
+	v, unit := float64(n)/1000, "kB"
+	for _, u := range []string{"MB", "GB", "TB"} {
+		if v < 999.5 {
+			break
+		}
+		v, unit = v/1000, u
+	}
+	if v < 9.95 {
+		return strconv.FormatFloat(v, 'f', 1, 64) + " " + unit
+	}
+	return strconv.FormatFloat(v, 'f', 0, 64) + " " + unit
+}

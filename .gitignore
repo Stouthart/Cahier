@@ -1,0 +1,7 @@
+/build.nosync/
+/data.nosync/
+password
+sessions.json
+.cahier-write-*.tmp
+*.key
+*.pem

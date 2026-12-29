@@ -1,0 +1,63 @@
+{{define "settings"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<a class="icon desk" href="{{.Back}}" title="Close Settings · ⌃⌥," aria-label="Close Settings">{{template "i-back"}}</a><h1>{{template "trail" .}}<span class="title">Settings</span></h1></div>
+<div class="actions"><a class="icon phone" href="{{.Back}}" accesskey="," title="Close Settings · ⌃⌥," aria-label="Close Settings">{{template "i-close"}}</a></div>
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+<section class="section">
+<div class="head"><h2>Notes</h2>{{with .Stats}}<span class="meta">{{num .Notes}} {{if eq .Notes 1}}note{{else}}notes{{end}} · {{num .Books}} {{if eq .Books 1}}notebook{{else}}notebooks{{end}} · {{num .Words}} words · {{size .Bytes}}{{with .Open}} · {{num .}} open{{end}}</span>{{end}}</div>
+<p class="meta">Each note is a Markdown file in the notes folder, a notebook a folder, a section a folder in it: on the network as the notes share, open them in any editor too.</p>
+<div class="inline"><a class="pill primary" href="/notebooks">Manage notebooks</a></div>
+</section>
+<section class="section">
+<h2 id="view">View</h2>
+<p class="meta">Cards with a picture and the start of each note, or a list to skim more at once. Applies to this browser only.</p>
+<form class="segs" method="post" action="/settings/view" aria-labelledby="view"><input type="hidden" name="back" value="{{.Here}}">
+<button class="seg{{if not .List}} on{{end}}" name="view" value="cards" aria-pressed="{{not .List}}">Cards</button>
+<button class="seg{{if .List}} on{{end}}" name="view" value="list" aria-pressed="{{.List}}">List</button>
+</form>
+</section>
+<section class="section">
+<h2 id="appearance">Appearance</h2>
+<p class="meta">Light or Dark, or System to follow your device. Applies to this browser only.</p>
+<form class="segs" method="post" action="/settings/theme" aria-labelledby="appearance"><input type="hidden" name="back" value="{{.Here}}">
+<button class="seg{{if eq .Theme ""}} on{{end}}" name="theme" value="system" aria-pressed="{{eq .Theme ""}}">System</button>
+<button class="seg{{if eq .Theme "light"}} on{{end}}" name="theme" value="light" aria-pressed="{{eq .Theme "light"}}">Light</button>
+<button class="seg{{if eq .Theme "dark"}} on{{end}}" name="theme" value="dark" aria-pressed="{{eq .Theme "dark"}}">Dark</button>
+</form>
+</section>
+{{if .Sec.On}}<section class="section" id="security">
+<div class="head"><h2>Security</h2><span class="meta">{{num .Sec.Browsers}} {{if eq .Sec.Browsers 1}}browser{{else}}browsers{{end}} signed in</span></div>
+<p class="meta">Signing in takes a password of 12 characters or more. A new one signs every other browser out.</p>
+<div class="inline">
+<form method="post" action="/logout"><button class="pill">Sign out</button></form>
+<form method="post" action="/logout"><input type="hidden" name="all" value="1"><button class="pill">Sign out everywhere</button></form>
+</div>
+{{with .Sec.Note}}<p class="note" role="status">{{.}}</p>
+{{end}}{{with .Sec.Err}}<p class="err" role="alert">{{.}}</p>
+{{end}}<form class="pwform" method="post" action="/settings/password"><input type="hidden" name="back" value="{{.Here}}"><input type="text" name="username" value="Cahier" autocomplete="username" hidden>
+<label class="field"><span>Current password</span><input type="password" name="current" autocomplete="current-password" required maxlength="1000"></label>
+<label class="field"><span>New password</span><input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="1000" required></label>
+<label class="field"><span>New password again</span><input type="password" name="again" autocomplete="new-password" minlength="12" maxlength="1000" required></label>
+<button class="pill primary">Change password</button>
+</form>
+</section>
+{{end}}<section class="section" id="keys">
+<h2>Keyboard shortcuts</h2>
+<p class="meta">On Windows, ⌃⌥ is Alt (Alt+Shift in Firefox).</p>
+<dl class="keys">
+<dt>⌃⌥H</dt><dd>Go home (All)</dd>
+<dt>⌃⌥T</dt><dd>Go to Todo</dd>
+<dt>⌃⌥J ⌃⌥K</dt><dd>Go to the list before or after this one, in the sidebar's order</dd>
+<dt>⌃⌥P ⌃⌥N</dt><dd>Newer or older notes</dd>
+<dt>⌃⌥A</dt><dd>New note, in the notebook you're in</dd>
+<dt>⌃⌥E</dt><dd>Edit a note; in the editor, done</dd>
+<dt>⌃⌥I</dt><dd>Pin a note, or unpin it</dd>
+<dt>⌃⌥V</dt><dd>Switch between cards and list</dd>
+<dt>⌃⌥S</dt><dd>Open Search; press again to close</dd>
+<dt>⌃⌥,</dt><dd>Open Settings; press again to go back</dd>
+</dl>
+</section>
+<p class="copyright"><span class="phone">Cahier {{version}} · </span>Copyright © 2026 Stouthart</p>
+</main>
+{{template "bottom" .}}{{end}}

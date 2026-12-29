@@ -1,0 +1,18 @@
+<!-- Cahier's icon, in the design of Courant, LDAC Lock and Audiolyse: the 108-unit canvas of an Android adaptive icon,
+     of which a launcher shows the middle 72; Courant's ground, a diagonal gradient in dark grays. On it, Material Icons
+     "sticky_note_2" (Apache 2.0) at 2.5x, as Courant's symbol: the note in white, its folded corner in the dark theme's
+     green. Icon/render.swift draws the web app's icons from it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="108" viewBox="0 0 108 108">
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108">
+      <stop offset="0" stop-color="#3A3B3D"/>
+      <stop offset="0.55" stop-color="#232426"/>
+      <stop offset="1" stop-color="#111213"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#ground)"/>
+  <g transform="translate(24 24) scale(2.5)">
+    <path fill="#FFFFFF" d="M19 3H4.99C3.89 3 3 3.9 3 5l.01 14c0 1.1.89 2 1.99 2h10l6-6V5c0-1.1-.9-2-2-2zM7 8h10v2H7V8zm5 6H7v-2h5v2z"/>
+    <path fill="#73C991" d="M14 19.5V14h5.5z"/>
+  </g>
+</svg>

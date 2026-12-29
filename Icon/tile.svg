@@ -1,0 +1,16 @@
+<!-- Cahier's icon as a tile, shown whole: the ground of icon.svg as its launcher shows it, the symbol larger, at 2.8x,
+     as Courant's tile. Icon/render.swift draws icon-192, icon-512, icon-1024 and apple-touch-icon from it. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72" viewBox="18 18 72 72">
+  <defs>
+    <linearGradient id="ground" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108">
+      <stop offset="0" stop-color="#3A3B3D"/>
+      <stop offset="0.55" stop-color="#232426"/>
+      <stop offset="1" stop-color="#111213"/>
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" fill="url(#ground)"/>
+  <g transform="translate(20.4 20.4) scale(2.8)">
+    <path fill="#FFFFFF" d="M19 3H4.99C3.89 3 3 3.9 3 5l.01 14c0 1.1.89 2 1.99 2h10l6-6V5c0-1.1-.9-2-2-2zM7 8h10v2H7V8zm5 6H7v-2h5v2z"/>
+    <path fill="#73C991" d="M14 19.5V14h5.5z"/>
+  </g>
+</svg>

@@ -1,0 +1,27 @@
+{{define "index"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}{{with .Newer}}<a class="icon desk" href="{{.}}#pages" title="Newer · ⌃⌥P" aria-label="Newer">{{template "i-back"}}</a>{{end}}<h1{{if or .Pinned .Todo .Tags .Search .Trash}} class="saved"{{end}}>{{template "trail" .}}<span class="title">{{.Title}}</span>{{if .Search}}{{with .Query}}<span class="count">{{num $.Count}} found</span>{{end}}{{else}}{{with .Count}}<span class="count">{{num .}} {{if eq . 1}}note{{else}}notes{{end}}</span>{{end}}{{end}}</h1></div>
+{{template "actions" .}}
+{{template "chips" .}}
+</div></header>
+{{if .Search}}<form class="find seek" method="get" action="/search" role="search"><input type="hidden" name="back" value="{{.Back}}">
+<button class="enter" tabindex="-1">Search</button>
+<span class="words"><input type="search" name="q" value="{{.Query}}" maxlength="200" placeholder="Words, or #tag" aria-label="Search words"{{if not .Query}} autofocus{{end}}></span>
+<span class="pick"><select name="folder" aria-label="Notebook"><option value="">All notebooks</option>
+{{range .Books}}<option value="{{.Dir}}"{{if eq .Dir $.Folder}} selected{{end}}>{{.Name}}</option>
+{{range .Sections}}<option value="{{.Dir}}"{{if eq .Dir $.Folder}} selected{{end}}>{{.Dir}}</option>
+{{end}}{{end}}</select>{{template "i-expand"}}</span>
+</form>
+{{end}}{{if or .Note .Err}}<div class="cards notes-row">{{template "notes" .}}</div>
+{{end}}<main class="grid{{if .List}} rows{{end}}{{if .Pinned}} favs{{end}}" id="main" tabindex="-1">
+{{range .Cards}}<article class="card{{with .Color}} c-{{.}}{{end}}">
+{{if .Image}}<img src="{{.Image}}" alt="" loading="lazy" decoding="async">{{end}}
+<div class="text"><h2><a class="open" href="{{.Addr}}">{{.Title}}</a></h2><p class="meta"><span class="acts"><button class="fav{{if .Pinned}} on{{end}}" form="{{if .Pinned}}unpin{{else}}pin{{end}}" name="note" value="{{.Key}}" aria-label="Pin {{.Title}}" aria-pressed="{{if .Pinned}}true{{else}}false{{end}}" title="{{if .Pinned}}Unpin{{else}}Pin{{end}}"></button></span>{{if .Where}}<a class="src" href="{{.WhereAt}}">{{.Where}}</a> · {{end}}{{age .Mod}}{{if .Open}} · {{.Open}} open{{else if .Done}} · all done{{end}}</p>{{if .Excerpt}}<p class="sum">{{.Excerpt}}</p>{{end}}</div>
+<div class="swipe"><button{{if .Pinned}} class="on"{{end}} form="{{if .Pinned}}unpin{{else}}pin{{end}}" name="note" value="{{.Key}}" aria-label="Pin {{.Title}}" aria-pressed="{{if .Pinned}}true{{else}}false{{end}}" title="{{if .Pinned}}Unpin{{else}}Pin{{end}}"></button></div>
+</article>
+{{else}}{{if .Search}}{{with .Query}}<p class="empty">No notes match.</p>{{end}}{{else if .Pinned}}<p class="empty">No pinned notes. Pin one with the pin on its card or its page.</p>{{else if .Tags}}<p class="empty">No notes with this tag.</p>{{else if .All}}<p class="empty">No notes yet. Start one with the + button.</p>{{else}}<p class="empty">No notes here yet. Start one with the + button.</p>{{end}}
+{{end}}</main>
+<form id="pin" method="post" action="/pin" hidden><input type="hidden" name="on" value="1"><input type="hidden" name="back" value="{{.Here}}"></form>
+<form id="unpin" method="post" action="/pin" hidden><input type="hidden" name="on" value="0"><input type="hidden" name="back" value="{{.Here}}"></form>
+{{template "pager" .}}
+{{template "bottom" .}}{{end}}

@@ -1,0 +1,111 @@
+{{/* The head both kinds of page share, the app's and the sign-in's: the theme's colors, the manifest, the icons and
+   the style sheets, Courant's own (style.css) and what notes add to it (notes.css). */}}
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+{{if eq .Theme "light"}}<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#FFFFFF">
+{{else if eq .Theme "dark"}}<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#121314">
+{{else}}<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#121314" media="(prefers-color-scheme: dark)">
+{{end}}<link rel="manifest" href="/static/manifest.json?v={{.V}}">
+<link rel="icon" href="/static/favicon.png?v={{.V}}" type="image/png" sizes="64x64">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v={{.V}}">
+<link rel="stylesheet" href="/static/style.css?v={{.V}}">
+<link rel="stylesheet" href="/static/notes.css?v={{.V}}">
+{{end}}
+
+{{define "top"}}<!doctype html>
+<html lang="en"{{with .Theme}} data-theme="{{.}}"{{end}}>
+<head>
+{{template "head" .}}{{if eq .Path "/settings"}}<link rel="stylesheet" href="/static/settings.css?v={{.V}}">
+{{end}}<title>Cahier › {{with .Parent}}{{.}} › {{end}}{{.Title}}</title>
+</head>
+<body>
+<a class="skip pill primary" href="#main">Skip to content</a>
+<a class="shortcut" href="/" accesskey="h" tabindex="-1">Home</a><a class="shortcut" href="/todo" accesskey="t" tabindex="-1">Todo</a>
+<div class="edge"></div>
+<div class="app">
+{{template "side" .}}
+<div class="pane">
+{{end}}
+
+{{define "bottom"}}</div>
+</div>
+</body>
+</html>
+{{end}}
+
+{{/* The sidebar, as Courant's: the app's icon and name, the Notebooks card (All, the Inbox, each notebook with its
+   count of notes, and under one with sections those, which its chevron shows or hides: a checkbox of its own, no
+   script), the Lists card (Pinned, Todo, the tags, Trash), and Settings at the foot with the version. */}}
+{{define "side"}}<aside class="side">
+<div class="side-head"><a class="brand" href="/" title="All · ⌃⌥H">{{template "mark" "side"}}Cahier</a></div>
+<div class="side-body">
+<p class="lname">Notebooks</p>
+<nav class="list" aria-label="Notebooks">
+<a{{if .All}} class="on" aria-current="page"{{end}} href="/"><span class="art">{{template "i-notes"}}</span><span class="t">All</span>{{with .Total}}<span class="n">{{num .}}</span>{{end}}</a>
+{{range $i, $b := .Books}}{{if .Sections}}<div class="node">{{end}}<a{{if .On}} class="on" aria-current="{{if or $.N $.Search}}true{{else}}page{{end}}"{{end}} href="{{.Addr}}"><span class="art">{{if eq .Dir "Inbox"}}{{template "i-inbox"}}{{else}}{{template "i-book"}}{{end}}</span><span class="t">{{.Name}}</span>{{with .Count}}<span class="n">{{num .}}</span>{{end}}</a>{{if .Sections}}<input class="fold" type="checkbox"{{if .Open}} checked{{end}} aria-label="{{.Name}}: its sections" aria-controls="side-sections-{{$i}}">
+<div class="sub" id="side-sections-{{$i}}">{{range .Sections}}<a{{if .On}} class="on" aria-current="{{if or $.N $.Search}}true{{else}}page{{end}}"{{end}} href="{{.Addr}}"><span class="t">{{.Name}}</span>{{with .Count}}<span class="n">{{num .}}</span>{{end}}</a>
+{{end}}</div></div>
+{{else}}
+{{end}}{{end}}</nav>
+<p class="lname">Lists</p>
+{{template "lists" (dict "P" . "ID" "side")}}
+</div>
+<div class="side-foot"><a class="shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a><a{{if .Settings}} class="on"{{if ne .Path "/settings"}} aria-current="true"{{end}}{{end}} href="{{.SettingsLink}}" title="{{if eq .Path "/settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"><span class="art">{{template "i-settings"}}</span><span class="txt"><span class="t">Settings</span><span class="meta">Cahier {{version}}</span></span></a></div>
+</aside>{{end}}
+
+{{/* The Lists card's rows, in the sidebar and in the Lists tab's menu: Pinned, its pin green while it's open, as
+   Courant's Favorites; Todo with the checkboxes not ticked; the tags, under a row of their own that shows or hides
+   them (a label for its checkbox, no page of its own); and Trash. */}}
+{{define "lists"}}{{$id := .ID}}{{with .P}}<nav class="list" aria-label="Lists">
+<a class="favorites{{if .Pinned}} on{{end}}"{{if .Pinned}} aria-current="page"{{end}} href="/pinned"><span class="art">{{template "i-pin"}}</span><span class="t">Pinned</span>{{with .PinnedN}}<span class="n">{{num .}}</span>{{end}}</a>
+<a{{if .Todo}} class="on" aria-current="page"{{end}} href="/todo" title="Todo · ⌃⌥T"><span class="art">{{template "i-check"}}</span><span class="t">Todo</span>{{with .OpenN}}<span class="n">{{num .}}</span>{{end}}</a>
+{{if .TagList}}<div class="node tags"><label class="row-label" for="tags-{{$id}}"><span class="art">{{template "i-tag"}}</span><span class="t">Tags</span><span class="n">{{num (len .TagList)}}</span></label><input class="fold" id="tags-{{$id}}" type="checkbox"{{if .Tags}} checked{{end}} aria-label="Tags: show or hide" aria-controls="tags-{{$id}}-list">
+<div class="sub" id="tags-{{$id}}-list">{{range .TagList}}<a{{if .On}} class="on" aria-current="page"{{end}} href="{{.Addr}}"><span class="t">#{{.Name}}</span><span class="n">{{num .Count}}</span></a>
+{{end}}</div></div>
+{{end}}<a{{if .Trash}} class="on" aria-current="page"{{end}} href="/trash"><span class="art">{{template "i-delete"}}</span><span class="t">Trash</span>{{with .TrashN}}<span class="n">{{num .}}</span>{{end}}</a>
+</nav>{{end}}{{end}}
+
+{{/* The app's icon, its middle as a launcher shows it: a note in white, its folded corner in the dark theme's
+   green, on Courant's dark gradient. */}}
+{{define "mark"}}<svg class="mark" viewBox="18 18 72 72" aria-hidden="true"><defs><linearGradient id="mark-{{.}}" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="108" y2="108"><stop offset="0" stop-color="#3A3B3D"/><stop offset=".55" stop-color="#232426"/><stop offset="1" stop-color="#111213"/></linearGradient></defs><rect width="108" height="108" fill="url(#mark-{{.}})"/><g transform="translate(24 24) scale(2.5)"><path fill="#FFF" d="M19 3H4.99C3.89 3 3 3.9 3 5l.01 14c0 1.1.89 2 1.99 2h10l6-6V5c0-1.1-.9-2-2-2zM7 8h10v2H7V8zm5 6H7v-2h5v2z"/><path fill="#73C991" d="M14 19.5V14h5.5z"/></g></svg>{{end}}
+
+{{/* The breadcrumb before a page's own name, as Courant's: the page above it, or where there's none and no sidebar,
+   Cahier in green. */}}
+{{define "trail"}}{{if not .Parent}}<a class="brand phone wide" href="/" tabindex="-1">Cahier</a><span class="sep phone wide">&nbsp;›</span>{{end}}{{with .Parent}}<a class="parent wide" href="{{$.Up}}">{{.}}</a><span class="sep wide">&nbsp;›</span>{{end}}{{end}}
+
+{{define "home"}}<a class="home phone" href="/" title="All · ⌃⌥H" aria-label="All">{{template "mark" "bar"}}</a>{{end}}
+
+{{define "notes"}}{{with .Note}}<p class="note" role="status">{{.}}</p>
+{{end}}{{with .Err}}<p class="note err" role="alert">{{.}}</p>
+{{end}}{{end}}
+
+{{/* Without the sidebar the notebooks are tabs under the header, as Courant's folders: All, each notebook, and Lists,
+   whose menu has the Lists card's rows (the browser's popover, no script). */}}
+{{define "chips"}}<nav class="chips phone" aria-label="Notebooks">
+<a class="chip{{if .All}} on{{end}}"{{if .All}} aria-current="page"{{end}} href="/">All{{with .Total}}<span>{{num .}}</span>{{end}}</a>
+{{range .Books}}{{$on := or .On .Open}}<a class="chip{{if $on}} on{{end}}"{{if $on}} aria-current="{{if or $.N .Open}}true{{else}}page{{end}}"{{end}} href="{{.Addr}}">{{.Name}}{{with .Count}}<span>{{num .}}</span>{{end}}</a>
+{{end}}{{$lists := or .Pinned .Todo .Tags .Trash}}<button class="chip saved{{if $lists}} on{{end}}"{{if $lists}} aria-current="true"{{end}} popovertarget="saved">Lists{{template "i-expand"}}</button>
+</nav>
+<div class="menu phone" id="saved" popover>{{template "lists" (dict "P" . "ID" "menu")}}</div>{{end}}
+
+{{/* The header's buttons on the right that every list has: New note, Search with View in one capsule, and without
+   the sidebar the gear; the keys J and K. */}}
+{{define "actions"}}<div class="actions">
+<form method="post" action="/new"><input type="hidden" name="folder" value="{{.NewIn}}"><button class="icon" accesskey="a" title="New note · ⌃⌥A" aria-label="New note">{{template "i-add"}}</button></form>
+<div class="capsule">{{if .Search}}<a class="icon on" href="{{.Back}}" accesskey="s" title="Close Search · ⌃⌥S" aria-label="Close Search">{{template "i-search"}}</a>{{else}}<a class="icon" href="/search?{{with .Folder}}folder={{.}}&amp;{{end}}back={{.Here}}" accesskey="s" title="Search · ⌃⌥S" aria-label="Search">{{template "i-search"}}</a>{{end}}
+<form class="wide" method="post" action="/settings/view"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" name="view" value="{{if .List}}cards{{else}}list{{end}}" accesskey="v" title="{{if .List}}Cards{{else}}List{{end}} · ⌃⌥V" aria-label="Show as {{if .List}}cards{{else}}a list{{end}}">{{if .List}}{{template "i-grid"}}{{else}}{{template "i-list"}}{{end}}</button></form></div>
+{{template "gear" .}}
+{{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}{{with .NextChip}}<a class="shortcut" href="{{.}}" accesskey="k" tabindex="-1">Next</a>{{end}}
+</div>{{end}}
+
+{{define "gear"}}<a class="icon phone" href="{{.SettingsLink}}" accesskey="," title="Settings · ⌃⌥," aria-label="Settings">{{template "i-settings"}}</a>{{end}}
+
+{{define "pager"}}{{if or .Newer .Older}}<nav class="pager" id="pages" aria-label="Pages">
+{{with .Newer}}<a class="icon" href="{{.}}#pages" accesskey="p" title="Newer · ⌃⌥P" aria-label="Newer">{{template "i-prev"}}</a>{{else}}<span class="icon off"></span>{{end}}
+<span class="meta">{{num .From}}–{{num .To}} of {{num .Count}}</span>
+{{with .Older}}<a class="icon" href="{{.}}" accesskey="n" title="Older · ⌃⌥N" aria-label="Older">{{template "i-next"}}</a>{{else}}<span class="icon off"></span>{{end}}
+</nav>{{end}}{{end}}

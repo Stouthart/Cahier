@@ -1,0 +1,67 @@
+{{/* Todo: checkboxes not ticked yet, paged and grouped by note, the last edited first, each row ticked with a tap, as on
+   the note's page; a ticked one goes. The note's name leads to it. */}}
+{{define "todo"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<h1 class="saved">{{template "trail" .}}<span class="title">Todo</span>{{with .Count}}<span class="count">{{num .}} open</span>{{end}}</h1></div>
+{{template "actions" .}}
+{{template "chips" .}}
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+{{template "notes" .}}{{range $g := .Groups}}<section class="section todo{{with .Note.Color}} c-{{.}}{{end}}">
+<div class="head"><h2><a href="{{.Note.Addr}}?back={{$.Here}}">{{.Note.Title}}</a></h2><span class="meta">{{with .Note.Where}}{{.}} · {{end}}{{age .Note.Mod}}</span></div>
+<form id="{{.ID}}" method="post" action="/tick" hidden><input type="hidden" name="note" value="{{.Note.Key}}"><input type="hidden" name="ver" value="{{.Ver}}"><input type="hidden" name="back" value="{{$.Here}}"></form>
+<ul class="tasks">{{range .Tasks}}<li><button class="tick" form="{{$g.ID}}" name="task" value="{{.N}}" aria-pressed="false" title="Done" aria-label="Done: {{.Text}}"></button><span>{{or .Text "(no text)"}}</span></li>
+{{end}}</ul>
+</section>
+{{else}}<p class="empty">Nothing to do. A checkbox in a note (- [ ] at a line's start) shows up here until it's ticked.</p>
+{{end}}</main>
+{{template "pager" .}}
+{{template "bottom" .}}{{end}}
+
+{{/* Trash: the notes removed in the last 30 days, the last first, each with Restore and Delete, in one card with the
+   page's ground between its rows, as a folder's feeds in Courant; how long it stays right after its title. */}}
+{{define "trash"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<h1 class="saved">{{template "trail" .}}<span class="title">Trash</span>{{with .Trashed}}<span class="count">{{num (len .)}} {{if eq (len .) 1}}note{{else}}notes{{end}}</span>{{end}}</h1></div>
+<div class="actions">{{template "gear" .}}{{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}</div>
+{{template "chips" .}}
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+{{template "notes" .}}{{if .Trashed}}<p class="meta intro">A note stays in the Trash for 30 days, then it's deleted for good.</p>
+<div class="group bin">{{range .Trashed}}<div class="row">
+<div class="info"><div class="name"><span>{{.Title}}</span><span class="meta">{{.Left}}</span></div><p class="meta">{{with .Dir}}From {{.}}{{else}}From no notebook{{end}} · removed {{ago .Since.Unix}}</p></div>
+<div class="inline"><form method="post" action="/trash/restore"><input type="hidden" name="note" value="{{.Key}}"><button class="pill">Restore</button></form><form method="post" action="/trash/purge"><input type="hidden" name="note" value="{{.Key}}"><button class="pill danger">Delete</button></form></div>
+</div>
+{{end}}</div>
+{{else}}<p class="empty">The Trash is empty.</p>
+{{end}}</main>
+{{template "bottom" .}}{{end}}
+
+{{/* Notebooks, from Settings, as Courant's Feeds page: Add a notebook, then each notebook as a card that folds open
+   (one at a time, no script), its sections as rows, and at its foot Rename, Add a section and Remove (an empty one
+   only). */}}
+{{define "notebooks"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<a class="icon desk" href="/settings" title="Back to Settings" aria-label="Back to Settings">{{template "i-back"}}</a><h1>{{template "trail" .}}<span class="title">Notebooks</span><span class="count">{{num (len .Books)}}</span></h1></div>
+<div class="actions"><a class="icon phone" href="/settings" title="Close" aria-label="Back to Settings">{{template "i-close"}}</a><a class="phone shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a></div>
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+{{template "notes" .}}<section class="section" id="add">
+<h2>Add a notebook</h2>
+<form class="inline" method="post" action="/notebooks/add"><span class="inline grow"><input type="text" name="name" maxlength="120" placeholder="Name" aria-label="Notebook name" required></span><button class="pill primary">Add</button></form>
+</section>
+{{range .Books}}<details class="group" id="book-{{.Dir}}" name="books"{{if eq .Dir $.Query}} open{{end}}>
+<summary><span class="gname">{{.Name}}</span><span class="meta">{{num .Count}} {{if eq .Count 1}}note{{else}}notes{{end}}{{with .Sections}} · {{len .}} {{if eq (len .) 1}}section{{else}}sections{{end}}{{end}}</span>{{template "i-expand"}}</summary>
+{{range .Sections}}<div class="row">
+<div class="info"><div class="name"><a href="{{.Addr}}">{{.Name}}</a><span class="meta">{{num .Count}} {{if eq .Count 1}}note{{else}}notes{{end}}</span></div></div>
+<div class="inline"><form class="inline grow" method="post" action="/notebooks/rename"><input type="hidden" name="dir" value="{{.Dir}}"><input type="text" name="name" value="{{.Name}}" maxlength="120" aria-label="Section name" required><button class="pill">Rename</button></form>
+{{if not .Count}}<form method="post" action="/notebooks/remove"><input type="hidden" name="dir" value="{{.Dir}}"><button class="pill danger">Remove</button></form>{{end}}</div>
+</div>
+{{end}}<div class="folder">
+<form class="inline grow" method="post" action="/notebooks/rename"><input type="hidden" name="dir" value="{{.Dir}}"><input type="text" name="name" value="{{.Name}}" maxlength="120" aria-label="Notebook name" required><button class="pill">Rename</button></form>
+<form class="inline grow" method="post" action="/notebooks/add"><input type="hidden" name="parent" value="{{.Dir}}"><input type="text" name="name" maxlength="120" placeholder="New section" aria-label="New section" required><button class="pill">Add</button></form>
+{{if not .Count}}<form method="post" action="/notebooks/remove"><input type="hidden" name="dir" value="{{.Dir}}"><button class="pill danger">Remove</button></form>{{end}}
+</div>
+</details>
+{{end}}</main>
+{{template "bottom" .}}{{end}}
