@@ -6,7 +6,7 @@
 <main class="cards" id="main" tabindex="-1">
 <section class="section">
 <div class="head"><h2>Notes</h2>{{with .Stats}}<span class="meta">{{num .Notes}} {{if eq .Notes 1}}note{{else}}notes{{end}} · {{num .Books}} {{if eq .Books 1}}notebook{{else}}notebooks{{end}} · {{num .Words}} words · {{size .Bytes}}{{with .Open}} · {{num .}} open{{end}}</span>{{end}}</div>
-<p class="meta">Each note is a Markdown file in the notes folder, a notebook a folder, a section a folder in it: on the network as the notes share, open them in any editor too.</p>
+<p class="meta">Each note is a Markdown file in the notes folder, a notebook a folder, a section a folder in it.</p>
 <div class="inline"><a class="pill primary" href="/notebooks">Manage notebooks</a></div>
 </section>
 <section class="section">
@@ -31,7 +31,7 @@
 <p class="meta">Signing in takes a password of 12 characters or more. A new one signs every other browser out.</p>
 <div class="inline">
 <form method="post" action="/logout"><button class="pill">Sign out</button></form>
-<form method="post" action="/logout"><input type="hidden" name="all" value="1"><button class="pill">Sign out everywhere</button></form>
+<form method="post" action="/logout"><input type="hidden" name="all" value="1"><button class="pill danger">Sign out everywhere</button></form>
 </div>
 {{with .Sec.Note}}<p class="note" role="status">{{.}}</p>
 {{end}}{{with .Sec.Err}}<p class="err" role="alert">{{.}}</p>
@@ -42,6 +42,17 @@
 <button class="pill primary">Change password</button>
 </form>
 </section>
+{{end}}{{if .Claude.On}}<section class="section" id="claude">
+<div class="head"><h2>Claude</h2><span class="meta">{{if .Claude.Has}}Key made {{ago .Claude.Made}}{{with .Claude.Used}} · used {{ago .}}{{end}}{{else}}No key{{end}}</span></div>
+<p class="meta">Claude Desktop reads and writes your notes through the Cahier extension, with an access key. It can move a note to the Trash, never delete one for good. A new key replaces the old one.</p>
+{{with .Claude.New}}<div class="newkey"><label class="field"><span>Your new key</span><input type="text" value="{{.}}" readonly spellcheck="false" autocomplete="off"></label>
+<p class="meta">Shown this once: paste it in Claude Desktop, in Settings › Extensions › Cahier.</p></div>
+{{end}}<div class="inline">
+<form method="post" action="/settings/claude"><input type="hidden" name="do" value="make"><button class="pill{{if not .Claude.Has}} primary{{end}}">{{if .Claude.Has}}Make a new key{{else}}Make a key{{end}}</button></form>
+{{if .Claude.Has}}<form method="post" action="/settings/claude"><input type="hidden" name="do" value="remove"><button class="pill danger">Remove the key</button></form>{{end}}
+</div>
+{{with .Claude.Note}}<p class="note" role="status">{{.}}</p>
+{{end}}</section>
 {{end}}<section class="section" id="keys">
 <h2>Keyboard shortcuts</h2>
 <p class="meta">On Windows, ⌃⌥ is Alt (Alt+Shift in Firefox).</p>

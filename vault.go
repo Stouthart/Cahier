@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path"
 	"slices"
@@ -22,11 +23,11 @@ import (
 	"unicode/utf8"
 )
 
-// The notes folder (the vault): plain Markdown files in folders, as any editor, Finder over the Samba share, or Claude
-// on the Mac sees them. A folder at the top is a notebook, one in it a section; a note is one .md file, its name the
-// note's title. Nothing else is kept anywhere: what the pages list is an index in memory, built from the files at start
-// and kept current by a look at the folder every few seconds (watch), so a note changed on the Mac shows up here, and
-// at once after Cahier's own writes. Every path goes through an os.Root, so no name, however written, reaches outside
+// The notes folder (the vault): plain Markdown files in folders, as any editor sees them. A folder at the top is a
+// notebook, one in it a section; a note is one .md file, its name the note's title. Nothing else is kept anywhere: what
+// the pages list is an index in memory, built from the files at start and kept current by a look at the folder every
+// few seconds (watch), so a note changed in the folder itself shows up here, and at once after Cahier's own writes
+// (Claude's included: they come through Cahier, mcp.go). Every path goes through an os.Root, so no name, however written, reaches outside
 // the folder, and a link in it can't lead out either.
 //
 // Left out of the lists: names that start with a dot (.trash, the Mac's own files), and the attachments folders, which
@@ -34,6 +35,7 @@ import (
 
 const (
 	trashDir  = ".trash"
+	removed   = ".trash/.folders" // the notebooks and sections removed: a hidden name, so never a notebook's
 	attachDir = "attachments"
 	inboxDir  = "Inbox"
 	// A note larger than maxNote is listed, not read: no one types 256 KB, and Markdown made to hurt grows hundreds of
@@ -46,7 +48,7 @@ const (
 	tempSuffix  = ".tmp"
 	untitled    = "Untitled"
 	maxAttach   = 20 << 20
-	errNotFound = vaultError("That note isn't there any more.")
+	errNotFound = vaultError("That note isn't there anymore.")
 )
 
 type vaultError string
@@ -69,6 +71,7 @@ type note struct {
 	Mod     time.Time
 	Size    int64
 	Ver     string // the content's hash, what a save is checked against
+	BodyVer string // the Markdown body's hash, used by MCP updates and task numbers
 	Big     bool   // over maxNote: listed, not read
 	Pinned  bool
 	Color   string
@@ -102,6 +105,12 @@ type vault struct {
 	trash   []trashed
 	seen    map[string]stamp // what the last look found, by Path, so only changed files are read again
 	gen     uint64           // counts Cahier's own changes to the index: a scan that saw one begin drops its result
+
+	claudeLeft map[string]claudeSnapshot // by note path; under write
+}
+
+type claudeSnapshot struct {
+	version, trashPath string
 }
 
 type stamp struct {
@@ -118,13 +127,32 @@ type trashed struct {
 }
 
 // openVault opens the notes folder, made if it isn't there, and reads it.
+// welcomeNote is the note a new Cahier starts with, from web/welcome.md: made with the notes folder, so a folder that's
+// there already, notes or none, never gets it, nor one where it was deleted.
+const welcomeNote = inboxDir + "/Welcome to Cahier.md"
+
 func openVault(dir string) (*vault, error) {
+	_, err := os.Lstat(dir)
+	fresh := errors.Is(err, fs.ErrNotExist)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
+	}
+	if fresh {
+		b, err := fs.ReadFile(webFS, "web/welcome.md")
+		if err == nil {
+			err = root.Mkdir(inboxDir, 0o700)
+		}
+		if err == nil {
+			err = root.WriteFile(welcomeNote, b, 0o600)
+		}
+		if err != nil {
+			root.Close()
+			return nil, err
+		}
 	}
 	v := &vault{dir: dir, root: root, now: time.Now, notes: map[string]*note{}, seen: map[string]stamp{}}
 	if err := v.scan(); err != nil {
@@ -136,7 +164,7 @@ func openVault(dir string) (*vault, error) {
 
 func (v *vault) close() { v.root.Close() }
 
-// watch looks at the folder every watchEvery until ctx is done: notes changed elsewhere (the Mac, over the share) are
+// watch looks at the folder every watchEvery until ctx is done: notes changed elsewhere (in the folder itself, by hand) are
 // read again, and the trash is emptied of what's been there trashFor.
 func (v *vault) watch(done <-chan struct{}) {
 	t := time.NewTicker(watchEvery)
@@ -332,16 +360,16 @@ func titleOf(p string) string { b := path.Base(p); return b[:len(b)-len(path.Ext
 func (v *vault) readTrash() []trashed {
 	var out []trashed
 	now := v.now()
-	fs.WalkDir(v.root.FS(), trashDir, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() && strings.HasPrefix(p, trashDir+"/folders/") {
-			if at, ok := removedAt(d.Name()); ok { // a notebook removed (removeDir): it goes whole, its 30 days over
-				if now.Sub(at) > trashFor {
-					if err := v.root.RemoveAll(p); err != nil {
-						log.Print(err)
-					}
-				}
-				return fs.SkipDir
+	for _, r := range v.removedList() { // a notebook or section removed (removeDir): it goes whole, its 30 days over
+		if now.Sub(r.at) > trashFor {
+			if err := v.root.RemoveAll(r.path); err != nil {
+				log.Print(err)
 			}
+		}
+	}
+	fs.WalkDir(v.root.FS(), trashDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != trashDir && hidden(d.Name()) { // .folders, and no note is in a hidden one
+			return fs.SkipDir
 		}
 		if err != nil || d.IsDir() || !isNote(d.Name()) {
 			return nil
@@ -366,17 +394,26 @@ func (v *vault) readTrash() []trashed {
 	return out
 }
 
-// removedAt is when a notebook was removed, from the name removeDir gives it in the trash: its name, -, the time.
-func removedAt(name string) (time.Time, bool) {
-	i := strings.LastIndexByte(name, '-')
-	if i < 0 {
-		return time.Time{}, false
+// removedFolder is a notebook or section removed: removeDir moves it to removed/<kind>-<time>/<its path>, with
+// -2, -3 … after the time for a second one in the same second, so a name is never used twice and none can be a note's.
+type removedFolder struct {
+	path    string // removed/<kind>-<time>
+	section bool
+	at      time.Time
+}
+
+func (v *vault) removedList() []removedFolder {
+	ds, _ := fs.ReadDir(v.root.FS(), removed)
+	var out []removedFolder
+	for _, d := range ds {
+		kind, rest, _ := strings.Cut(d.Name(), "-")
+		stamp, _, _ := strings.Cut(rest, "-")
+		sec, err := strconv.ParseInt(stamp, 10, 64)
+		if d.IsDir() && err == nil && (kind == "notebook" || kind == "section") {
+			out = append(out, removedFolder{path.Join(removed, d.Name()), kind == "section", time.Unix(sec, 0)})
+		}
 	}
-	sec, err := strconv.ParseInt(name[i+1:], 10, 64)
-	if err != nil || sec < 1e9 { // ten digits: a notebook named Plan-2027 above one isn't one
-		return time.Time{}, false
-	}
-	return time.Unix(sec, 0), true
+	return out
 }
 
 // all is every note, the last edited first; sorted once for every page until the index changes, so not to be
@@ -514,13 +551,19 @@ func (v *vault) readStamped(p string) ([]byte, stamp, error) {
 		return nil, stamp{}, vaultError("That note is too large to open here.")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxNote+1))
+	if len(b) > maxNote {
+		return nil, stamp{}, vaultError("That note is too large to open here.")
+	}
 	return b, stamp{info.ModTime(), info.Size()}, err
 }
 
 // save writes the editor's text as the note's body, under the front matter the file has now, if the body is still
 // the version the page had (base): else errConflict and nothing written, so a change made elsewhere meanwhile, on
 // the Mac or in another tab, is never written over.
-func (v *vault) save(p, text, base string) (string, error) {
+func (v *vault) save(p, text, base string) (string, error) { return v.saveWith(p, text, base, nil) }
+
+// saveWith keeps a copy in the Trash before a Claude overwrite when kept is non-nil.
+func (v *vault) saveWith(p, text, base string, kept *string) (string, error) {
 	v.write.Lock()
 	defer v.write.Unlock()
 	b, was, err := v.readStamped(p)
@@ -535,19 +578,20 @@ func (v *vault) save(p, text, base string) (string, error) {
 	if string(nb) == string(b) { // as it is: no write, so its time and its place in the lists stay
 		return version([]byte(text)), nil
 	}
-	if len(nb) > maxNote {
-		return "", vaultError("That note is too large to save.")
-	}
-	if err := v.writeFile(p, nb, was); err != nil {
+	if err := v.writeChange(p, b, nb, was, kept); err != nil {
 		return "", err
 	}
-	v.refresh(p)
 	return version([]byte(text)), nil
 }
 
 // change applies fn to a note's text and writes the result: a checkbox ticked, the pin, a color. The base, where
 // given, is checked as save does; fn's error stops it.
 func (v *vault) change(p, base string, fn func(string) (string, error)) error {
+	return v.changeWith(p, base, fn, nil)
+}
+
+// changeWith can keep a copy in the Trash as saveWith does.
+func (v *vault) changeWith(p, base string, fn func(string) (string, error), kept *string) error {
 	v.write.Lock()
 	defer v.write.Unlock()
 	b, was, err := v.readStamped(p)
@@ -564,8 +608,39 @@ func (v *vault) change(p, base string, fn func(string) (string, error)) error {
 	if text == string(b) {
 		return nil
 	}
-	if err := v.writeFile(p, []byte(text), was); err != nil {
+	return v.writeChange(p, b, []byte(text), was, kept)
+}
+
+// writeChange writes a checked change and updates its undo state only after it succeeds. The caller holds write.
+func (v *vault) writeChange(p string, old, next []byte, was stamp, kept *string) error {
+	if len(next) > maxNote {
+		return vaultError("That note is too large to save.")
+	}
+	var snapshot claudeSnapshot
+	if kept != nil {
+		prev := v.claudeLeft[p]
+		if prev.version == version(old) && v.liveSnapshot(prev.trashPath) {
+			snapshot.trashPath = prev.trashPath
+		} else {
+			to, err := v.keepCopy(p, old)
+			if err != nil {
+				log.Printf("keeping %q: %v", p, err)
+				return vaultError("Cahier couldn't keep the note's text as it was, so nothing changed.")
+			}
+			snapshot.trashPath, *kept = to, to
+		}
+	}
+	if err := v.writeFile(p, next, was); err != nil {
 		return err
+	}
+	if kept != nil {
+		if v.claudeLeft == nil {
+			v.claudeLeft = map[string]claudeSnapshot{}
+		}
+		snapshot.version = version(next)
+		v.claudeLeft[p] = snapshot
+	} else {
+		delete(v.claudeLeft, p)
 	}
 	v.refresh(p)
 	return nil
@@ -593,7 +668,7 @@ func (v *vault) writeFile(p string, b []byte, was stamp) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	// A write over the share since p was read (was) isn't replaced: it's said as a change made elsewhere.
+	// A write to the file by something else since p was read (was) isn't replaced: it's said as a change made elsewhere.
 	if info, err := v.root.Lstat(p); err != nil || !info.ModTime().Equal(was.mod) || info.Size() != was.size {
 		return errConflict
 	}
@@ -634,6 +709,7 @@ func (v *vault) refresh(p string) {
 
 // forget drops a note from the index after Cahier moved or removed it; the caller holds write.
 func (v *vault) forget(p string) {
+	delete(v.claudeLeft, p)
 	v.mu.Lock()
 	v.gen++
 	delete(v.notes, p)
@@ -642,7 +718,7 @@ func (v *vault) forget(p string) {
 	v.mu.Unlock()
 }
 
-// fileName turns a title into a file name: what a file system or the Samba share can't hold becomes a dash, and
+// fileName turns a title into a file name: what a file system (the router's, a Mac's, Windows') can't hold becomes a dash, and
 // it's no longer than maxTitle bytes; "" when nothing is left.
 func fileName(title string) string {
 	var b strings.Builder
@@ -817,36 +893,95 @@ func (v *vault) relocate(p, dir, title string) (string, error) {
 // exists is whether a path in the vault is there; for rebase.
 func (v *vault) exists(p string) bool { _, err := v.root.Lstat(p); return err == nil }
 
-// toTrash moves a note to the trash, where it stays trashFor; its time there starts now.
-func (v *vault) toTrash(p string) error {
+// toTrash moves a note to the trash, where it stays trashFor; its time there starts now. It gives the note's path in
+// the trash, which restore takes.
+func (v *vault) toTrash(p string) (string, error) {
 	v.write.Lock()
 	defer v.write.Unlock()
 	info, err := v.root.Lstat(p)
 	if err != nil {
-		return errNotFound
+		return "", errNotFound
 	}
 	in := path.Join(trashDir, dirOf(p))
 	if err := v.root.MkdirAll(in, 0o700); err != nil {
-		return err
+		return "", err
 	}
 	to := v.free(in, titleOf(p), ".md") // one of that name in the trash already stays its 30 days too
 	// Its time in the trash starts now, set before it gets there: the trash's look (readTrash, without the write lock)
 	// never sees it there with its old time, as a note gone 30 days to let go of.
 	now := v.now()
 	if err := v.root.Chtimes(p, now, now); err != nil {
-		return err
+		return "", err
 	}
 	if err := v.root.Rename(p, to); err != nil {
 		v.root.Chtimes(p, info.ModTime(), info.ModTime()) // still where it was, as it was
-		return err
+		return "", err
 	}
 	v.forget(p)
+	return v.addTrash(to, now), nil
+}
+
+// addTrash puts a note that's in the trash now (to, its path there) at the top of the Trash's list; it gives its path
+// in the trash.
+func (v *vault) addTrash(to string, at time.Time) string {
+	rel := strings.TrimPrefix(to, trashDir+"/")
 	v.mu.Lock()
 	v.gen++
-	rel := strings.TrimPrefix(to, trashDir+"/")
-	v.trash = slices.Insert(v.trash, 0, trashed{Path: rel, Title: titleOf(rel), Dir: dirOf(rel), Since: now})
+	v.trash = slices.Insert(v.trash, 0, trashed{Path: rel, Title: titleOf(rel), Dir: dirOf(rel), Since: at})
 	v.mu.Unlock()
-	return nil
+	return rel
+}
+
+// keptSuffix ends the name a note's text gets in the trash when it's kept before Claude changes it.
+const keptSuffix = " (before Claude)"
+
+func (v *vault) liveSnapshot(p string) bool {
+	if p == "" {
+		return false
+	}
+	info, err := v.root.Lstat(path.Join(trashDir, p))
+	return err == nil && info.Mode().IsRegular() && v.now().Sub(info.ModTime()) < trashFor
+}
+
+// keepCopy writes b to the trash as a note of p's title with keptSuffix, its time there starting now.
+func (v *vault) keepCopy(p string, b []byte) (string, error) {
+	in := path.Join(trashDir, dirOf(p))
+	if err := v.root.MkdirAll(in, 0o700); err != nil {
+		return "", err
+	}
+	t := titleOf(p)
+	for len(t)+len(keptSuffix) > maxTitle {
+		_, n := utf8.DecodeLastRuneInString(t)
+		t = t[:len(t)-n]
+	}
+	to := v.free(in, t+keptSuffix, ".md")
+	var r [8]byte
+	rand.Read(r[:])
+	tmp := path.Join(in, tempPrefix+hex.EncodeToString(r[:])+tempSuffix)
+	f, err := v.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer v.root.Remove(tmp)
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	now := v.now()
+	if err == nil {
+		err = v.root.Chtimes(tmp, now, now)
+	}
+	if err != nil {
+		return "", err
+	}
+	if err := v.root.Rename(tmp, to); err != nil {
+		return "", err
+	}
+	v.syncDir(in)
+	return v.addTrash(to, now), nil
 }
 
 // restore takes a note out of the trash, back where it was (its folder made again if it's gone), under a free name.
@@ -888,7 +1023,117 @@ func (v *vault) purge(p string) error {
 	return nil
 }
 
+// binContents is everything in the Trash, read from the drive: its notes, and the notebooks and sections removed with
+// all their files and links, each by its path and what makes it that entry (entryID), with a sum of it all, so
+// Empty deletes just what it showed: not a file put in the place of one, nor a folder removed under a name used before.
+type binContents struct {
+	notes               []string          // as the trash list has them
+	files               map[string]string // each file to delete, in the vault, by what it is
+	Notebooks, Sections int
+	Sum                 string
+}
+
+func (c binContents) Notes() int { return len(c.notes) }
+
+func (v *vault) binContents() binContents {
+	c := binContents{files: map[string]string{}}
+	add := func(p string, d fs.DirEntry) {
+		if info, err := d.Info(); err == nil {
+			c.files[p] = v.entryID(p, info)
+		}
+	}
+	fs.WalkDir(v.root.FS(), trashDir, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+		case d.IsDir() && p != trashDir && hidden(d.Name()):
+			return fs.SkipDir
+		case !d.IsDir() && isNote(d.Name()):
+			c.notes = append(c.notes, strings.TrimPrefix(p, trashDir+"/"))
+			add(p, d)
+		}
+		return nil
+	})
+	for _, r := range v.removedList() {
+		if r.section {
+			c.Sections++
+		} else {
+			c.Notebooks++
+		}
+		c.files[r.path+"/"] = "" // a folder removed with nothing in it is in the Trash too
+		fs.WalkDir(v.root.FS(), r.path, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				add(p, d)
+			}
+			return nil
+		})
+	}
+	if len(c.notes)+c.Notebooks+c.Sections == 0 {
+		return c
+	}
+	h := sha256.New()
+	for _, p := range slices.Sorted(maps.Keys(c.files)) {
+		fmt.Fprintf(h, "%s\x00%s\n", p, c.files[p])
+	}
+	c.Sum = hex.EncodeToString(h.Sum(nil))
+	return c
+}
+
+// entryID is what makes an entry in the trash that entry, read without following a link: its kind, size, times and
+// inode, and for a link where it points, so neither a file nor a link put in its place passes for it.
+func (v *vault) entryID(p string, info fs.FileInfo) string {
+	id := fmt.Sprintf("%v\x00%d\x00%d\x00%s", info.Mode().Type(), info.Size(), info.ModTime().UnixNano(), fileID(info))
+	if info.Mode()&fs.ModeSymlink != 0 {
+		to, _ := v.root.Readlink(p)
+		id += "\x00" + to
+	}
+	return id
+}
+
+// empty deletes for good everything in the Trash, if it's still what the sum says, as binContents showed it: its
+// notes and the notebooks and sections removed, with what they held. It's false, and deletes nothing, when the
+// Trash changed since; a file changed after that check stays.
+func (v *vault) empty(sum string) (bool, error) {
+	v.write.Lock()
+	defer v.write.Unlock()
+	c := v.binContents()
+	if sum == "" || c.Sum != sum {
+		return false, nil
+	}
+	for p, id := range c.files {
+		if id == "" {
+			continue
+		}
+		if info, err := v.root.Lstat(p); err != nil || v.entryID(p, info) != id {
+			continue
+		}
+		if err := v.root.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) { // a link goes, not what it names
+			return true, err
+		}
+	}
+	for _, p := range c.notes {
+		v.dropTrash(p)
+	}
+	// The folders that leaves empty, the removed ones' and those a restore left, the deepest first: a Remove of one
+	// that holds anything fails and keeps it.
+	var dirs []string
+	fs.WalkDir(v.root.FS(), trashDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && p != trashDir {
+			dirs = append(dirs, p)
+		}
+		return nil
+	})
+	for _, dir := range slices.Backward(dirs) {
+		v.root.Remove(dir)
+	}
+	return true, nil
+}
+
 func (v *vault) dropTrash(p string) {
+	for note, snapshot := range v.claudeLeft {
+		if snapshot.trashPath == p {
+			delete(v.claudeLeft, note)
+		}
+	}
 	v.mu.Lock()
 	v.gen++
 	v.trash = slices.DeleteFunc(v.trash, func(t trashed) bool { return t.Path == p })
@@ -896,7 +1141,7 @@ func (v *vault) dropTrash(p string) {
 }
 
 // foldTaken is whether a note or folder other than self has the name p in another case: the router's drive tells the
-// two apart, a Mac over the share can't.
+// two apart, a copy of the notes on a Mac can't.
 func (v *vault) foldTaken(p, self string) bool {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
@@ -969,8 +1214,8 @@ func (v *vault) removeDir(dir string) error {
 	}
 	v.write.Lock()
 	defer v.write.Unlock()
-	// Empty on the drive, not in the index: a file that isn't a note (a spreadsheet, a .MD) or a note that came over
-	// the share a moment ago keeps it; what's left (pictures in attachments, dot files) goes with it.
+	// Empty on the drive, not in the index: a file that isn't a note (a spreadsheet, a .MD) or a note put in the folder
+	// by hand a moment ago keeps it; what's left (pictures in attachments, dot files) goes with it.
 	full := false
 	fs.WalkDir(v.root.FS(), dir, func(p string, d fs.DirEntry, err error) error {
 		switch {
@@ -993,7 +1238,18 @@ func (v *vault) removeDir(dir string) error {
 	if full {
 		return errNotEmpty
 	}
-	to := path.Join(trashDir, "folders", dir+"-"+strconv.FormatInt(v.now().Unix(), 10))
+	kind := "notebook"
+	if strings.Contains(dir, "/") {
+		kind = "section"
+	}
+	entry := path.Join(removed, kind+"-"+strconv.FormatInt(v.now().Unix(), 10))
+	for i, base := 2, entry; ; i++ {
+		if _, err := v.root.Lstat(entry); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		entry = base + "-" + strconv.Itoa(i)
+	}
+	to := path.Join(entry, dir)
 	if err := v.root.MkdirAll(path.Dir(to), 0o700); err != nil {
 		return err
 	}
@@ -1036,7 +1292,7 @@ func (v *vault) attach(notePath, name string, r io.Reader) (string, error) {
 	}
 	n, err := io.Copy(f, io.LimitReader(r, maxAttach+1))
 	if err == nil && n > maxAttach {
-		err = vaultError(fmt.Sprintf("A file can be %d MB at most.", maxAttach>>20))
+		err = vaultError(fmt.Sprintf("Not added: that file is too large (over %d MB).", maxAttach>>20))
 	}
 	if err == nil {
 		err = f.Sync()

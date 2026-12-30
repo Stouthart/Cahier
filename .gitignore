@@ -2,6 +2,7 @@
 /data.nosync/
 password
 sessions.json
+claude-key
 .cahier-write-*.tmp
 *.key
 *.pem

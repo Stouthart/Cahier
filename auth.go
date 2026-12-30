@@ -349,7 +349,7 @@ func (a *auth) signedIn(r *http.Request, id string) bool {
 }
 
 // guard lets a request through when it may: signed in, or the pages that sign in or set things up, and the style
-// sheets and icons, which need no session. Anything else goes to the sign-in (to the setup while there is no password), a
+// sheets and icons, which need no session, and /mcp, which takes Claude's access key instead. Anything else goes to the sign-in (to the setup while there is no password), a
 // page with the way back to it, a form without: Cahier has no script, so there is no one to tell "sign in again" to but
 // a person, and the sign-in page tells them.
 func (w *web) guard(next http.Handler) http.Handler {
@@ -358,7 +358,8 @@ func (w *web) guard(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath() // as the routes are matched: /static%2F… is a folder's address, not a file
-		if path == "/favicon.ico" || strings.HasPrefix(path, "/static/") || path == "/login" || path == "/setup" {
+		if path == "/favicon.ico" || strings.HasPrefix(path, "/static/") || path == "/login" || path == "/setup" ||
+			path == "/mcp" && w.key != nil { // its access key, not a session: mcp checks it
 			next.ServeHTTP(rw, r)
 			return
 		}

@@ -38,7 +38,7 @@ func bundle(entry, out, what string) bool {
 		LegalComments:     api.LegalCommentsEndOfFile,
 		NodePaths:         []string{"../../build.nosync/editor/node_modules"},
 		Outfile:           out,
-		Banner:            map[string]string{"js": "/* " + what + ", bundled by tools/editor/build.go. */"},
+		Banner:            map[string]string{"js": "/* " + what + ", bundled by tools/editor/build.go; the licenses of its packages are in licenses.txt. */"},
 		Write:             true,
 	})
 	for _, m := range r.Errors {

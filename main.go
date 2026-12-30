@@ -21,7 +21,7 @@ import (
 )
 
 // appVersion is Cahier's version, shown in Settings.
-const appVersion = "1.0"
+const appVersion = "1.1"
 
 func main() {
 	if runCommand(os.Args[1:]) { // cahier passwd
@@ -60,6 +60,9 @@ func main() {
 	w := newWeb(v)
 	w.auth = newAuth(cmp.Or(*passwordFile, filepath.Join(*data, "password")), ss)
 	w.secureCookies = *secureCookies
+	if w.key, err = openKey(filepath.Join(*data, "claude-key")); err != nil {
+		log.Fatal(err)
+	}
 	_, passwordID, err := w.auth.current()
 	if err != nil {
 		log.Fatal(err)

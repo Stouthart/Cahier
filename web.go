@@ -50,6 +50,7 @@ type web struct {
 	etags         map[string]string // each static file's own hash, by its name: its ETag
 	gz            map[string][]byte // the static files of a text type, compressed once, by name
 	auth          *auth             // the login; nil: none, as in the tests that don't test it
+	key           *accessKey        // Claude's access key, for /mcp; nil: no /mcp, as in most tests
 	secureCookies bool
 }
 
@@ -107,12 +108,27 @@ type page struct {
 
 	Groups  []todoGroup
 	Trashed []trashRow
+	BinKept string // the Trash's removed notebooks and sections, when it holds no notes
+	BinSum  string // Empty the Trash: the sum of what it was asked about
+	BinWhat string // and what that is
 	Stats   stats
 
-	Note  string // a short confirmation after a change
-	Err   string // what went wrong
-	Setup setupView
-	Sec   secView
+	Note   string // a short confirmation after a change
+	Err    string // what went wrong
+	Setup  setupView
+	Sec    secView
+	Claude claudeView
+}
+
+// claudeView is Settings' Claude card: whether there's an access key, when it was made and last used (Unix seconds,
+// 0 for not since Cahier started), a key just made (shown this once), and what the last change did.
+type claudeView struct {
+	On   bool
+	Has  bool
+	Made int64
+	Used int64
+	New  string
+	Note string
 }
 
 // book is a folder's row in the sidebar or the notebooks page: a notebook, with its sections under it.
@@ -251,6 +267,8 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /trash", w.trash)
 	mux.HandleFunc("POST /trash/restore", w.restore)
 	mux.HandleFunc("POST /trash/purge", w.purge)
+	mux.HandleFunc("GET /trash/empty", w.emptyAsk)
+	mux.HandleFunc("POST /trash/empty", w.emptyTrash)
 	mux.HandleFunc("GET /n/{note...}", w.show)
 	mux.HandleFunc("GET /edit/{note...}", w.edit)
 	mux.HandleFunc("POST /edit/{note...}", w.save)
@@ -269,6 +287,16 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /settings", w.settings)
 	mux.HandleFunc("POST /settings/theme", w.setTheme)
 	mux.HandleFunc("POST /settings/view", w.setView)
+	if w.key != nil {
+		mux.HandleFunc("POST /settings/claude", w.setClaude)
+		mux.HandleFunc("POST /mcp", w.mcp)
+		postOnly := func(rw http.ResponseWriter, r *http.Request) { // no event stream to open, no session to end
+			rw.Header().Set("Allow", "POST")
+			http.Error(rw, "POST only.", http.StatusMethodNotAllowed)
+		}
+		mux.HandleFunc("GET /mcp", postOnly)
+		mux.HandleFunc("DELETE /mcp", postOnly)
+	}
 	if w.auth != nil {
 		mux.HandleFunc("GET /login", w.login)
 		mux.HandleFunc("POST /login", w.login)
@@ -313,11 +341,11 @@ func (w *web) routes() http.Handler {
 const maxForm = 64 << 10
 
 // limitForms reads every posted form whole before its handler does, as Courant's smallForms: 64 KB at most, but a
-// note's text (the editor's), which may be maxNote and more as a form encodes it, and an upload, which its handler
-// reads itself.
+// note's text (the editor's), which may be maxNote and more as a form encodes it, and an upload and /mcp's JSON,
+// which their handlers read themselves.
 func limitForms(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/attach/") {
+		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/attach/") && r.URL.Path != "/mcp" { // mcp reads its own
 			limit := int64(maxForm)
 			if strings.HasPrefix(r.URL.Path, "/edit/") {
 				limit = 3*maxNote + maxForm // %XX for each byte at worst
@@ -518,21 +546,7 @@ func (w *web) list(rw http.ResponseWriter, r *http.Request) {
 			keep = func(*note) bool { return false }
 			break
 		}
-		keep = func(n *note) bool {
-			if p.Folder != "" && !within(n.Path, p.Folder) {
-				return false
-			}
-			for _, wd := range words {
-				if t, ok := strings.CutPrefix(wd, "#"); ok && t != "" {
-					if !hasTag(n, t) {
-						return false
-					}
-				} else if !strings.Contains(n.Plain, wd) {
-					return false
-				}
-			}
-			return true
-		}
+		keep = func(n *note) bool { return found(n, words, p.Folder) }
 	case strings.HasPrefix(r.URL.Path, "/tag/"):
 		p.Tags, p.Tag = true, strings.ToLower(r.PathValue("tag"))
 		p.Title = "#" + p.Tag
@@ -590,6 +604,24 @@ func (p *page) paginate(rw http.ResponseWriter, r *http.Request, count int) (fro
 		p.Older = pageAt(p.Path, pg+1)
 	}
 	return from, to, true
+}
+
+// found is whether a note is a search's: in folder (or anywhere, for ""), with every word, lower case, in its title or
+// text, and every #tag among its tags. Search's page and Claude's search_notes both ask it.
+func found(n *note, words []string, folder string) bool {
+	if folder != "" && !within(n.Path, folder) {
+		return false
+	}
+	for _, wd := range words {
+		if t, ok := strings.CutPrefix(wd, "#"); ok && t != "" {
+			if !hasTag(n, t) {
+				return false
+			}
+		} else if !strings.Contains(n.Plain, wd) {
+			return false
+		}
+	}
+	return true
 }
 
 // hasTag is whether a note has tag t, or one under it (t/…).
@@ -753,7 +785,7 @@ func (w *web) save(rw http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(rw).Encode(map[string]string{"error": "This note changed elsewhere since you opened it, so it isn't saved here. Copy what you typed, then reload."})
 		case errors.Is(err, errNotFound):
 			rw.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(rw).Encode(map[string]string{"error": "This note isn't there any more: it was moved or removed elsewhere."})
+			json.NewEncoder(rw).Encode(map[string]string{"error": "This note isn't there anymore: it was moved or removed elsewhere."})
 		case errors.As(err, &ve):
 			rw.WriteHeader(http.StatusUnprocessableEntity)
 			json.NewEncoder(rw).Encode(map[string]string{"error": ve.Error()})
@@ -828,11 +860,11 @@ func (w *web) attach(rw http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if _, big := errors.AsType[*http.MaxBytesError](err); big {
-				answer(http.StatusRequestEntityTooLarge, fmt.Sprintf("A file can be %d MB at most.", maxAttach>>20))
+				answer(http.StatusRequestEntityTooLarge, fmt.Sprintf("Not added: that file is too large (over %d MB).", maxAttach>>20))
 				return
 			}
 			log.Print(err)
-			answer(http.StatusInternalServerError, "Not kept: something went wrong; the log has the details.")
+			answer(http.StatusInternalServerError, "Not added: something went wrong; the log has the details.")
 			return
 		}
 		ct := part.Header.Get("Content-Type")
@@ -1033,7 +1065,7 @@ func (w *web) remove(rw http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := w.v.toTrash(p); err != nil && !errors.Is(err, errNotFound) {
+	if _, err := w.v.toTrash(p); err != nil && !errors.Is(err, errNotFound) {
 		w.fail(rw, err)
 		return
 	}
@@ -1088,6 +1120,9 @@ func (w *web) trash(rw http.ResponseWriter, r *http.Request) {
 		}
 		p.Trashed = append(p.Trashed, trashRow{trashed: t, Key: keyOf(t.Path), Left: s})
 	}
+	if c := w.v.binContents(); len(p.Trashed) == 0 && c.Sum != "" {
+		p.BinKept = binWords(0, c.Notebooks, c.Sections)
+	}
 	w.render(rw, r, "trash", p)
 }
 
@@ -1118,6 +1153,62 @@ func (w *web) purge(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.Redirect(rw, r, "/trash?did=purged", http.StatusSeeOther)
+}
+
+// emptyAsk asks before the Trash is emptied: the one change that can't be undone gets a page of its own, as no script
+// asks. It says all the Trash holds, and the sum of it goes with the answer, so what's emptied is what was shown.
+func (w *web) emptyAsk(rw http.ResponseWriter, r *http.Request) {
+	c := w.v.binContents()
+	if c.Sum == "" {
+		http.Redirect(rw, r, "/trash", http.StatusSeeOther)
+		return
+	}
+	p := page{Title: "Empty the Trash", Parent: "Trash", Up: "/trash", Path: "/trash", Here: "/trash/empty", Trash: true,
+		BinSum: c.Sum, BinWhat: "It holds " + binWords(c.Notes(), c.Notebooks, c.Sections)}
+	if c.Notebooks+c.Sections > 0 {
+		p.BinWhat += ", with the pictures and files in them"
+	}
+	if r.URL.Query().Has("changed") {
+		p.Err = "The Trash changed since you were asked, so nothing was deleted: this is what it holds now."
+	}
+	w.side(&p)
+	w.render(rw, r, "empty", p)
+}
+
+func (w *web) emptyTrash(rw http.ResponseWriter, r *http.Request) {
+	sum := r.PostFormValue("sum")
+	if len(sum) != 64 {
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	done, err := w.v.empty(sum)
+	switch {
+	case err != nil:
+		w.fail(rw, err)
+	case !done:
+		http.Redirect(rw, r, "/trash/empty?changed", http.StatusSeeOther)
+	default:
+		http.Redirect(rw, r, "/trash?did=purged", http.StatusSeeOther)
+	}
+}
+
+// binWords says what the Trash holds, such as "3 notes, 1 removed notebook and 1 removed section".
+func binWords(notes, notebooks, sections int) string {
+	var parts []string
+	for _, n := range []struct {
+		n         int
+		one, many string
+	}{{notes, "note", "notes"}, {notebooks, "removed notebook", "removed notebooks"}, {sections, "removed section", "removed sections"}} {
+		if n.n == 1 {
+			parts = append(parts, "1 "+n.one)
+		} else if n.n > 1 {
+			parts = append(parts, strconv.Itoa(n.n)+" "+n.many)
+		}
+	}
+	if len(parts) < 2 {
+		return strings.Join(parts, "")
+	}
+	return strings.Join(parts[:len(parts)-1], ", ") + " and " + parts[len(parts)-1]
 }
 
 // notebooks is the page to add, rename and remove notebooks and their sections, from Settings.
@@ -1187,6 +1278,16 @@ func (w *web) removeBook(rw http.ResponseWriter, r *http.Request) {
 // settings is the Settings page: the notes in numbers and the way to the notebooks, View, Appearance, Security and
 // the keys.
 func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
+	p, err := w.settingsPage(r)
+	if err != nil {
+		w.fail(rw, err)
+		return
+	}
+	w.render(rw, r, "settings", p)
+}
+
+// settingsPage is what Settings shows.
+func (w *web) settingsPage(r *http.Request) (page, error) {
 	p := page{Title: "Settings", Path: "/settings", List: listView(r), Settings: true, Here: r.URL.RequestURI(), Back: "/"}
 	if r.URL.Query().Has("back") {
 		p.Back = localPath(r.URL.Query().Get("back"))
@@ -1204,10 +1305,20 @@ func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 		p.Sec.On = true
 		_, id, err := w.auth.current()
 		if err != nil {
-			w.fail(rw, err)
-			return
+			return p, err
 		}
 		p.Sec.Browsers = w.auth.ss.count(id, w.auth.now())
+	}
+	if w.key != nil {
+		p.Claude.On = true
+		has, made, used := w.key.state()
+		p.Claude.Has, p.Claude.Made = has, made.Unix()
+		if !used.IsZero() {
+			p.Claude.Used = used.Unix()
+		}
+		if r.URL.Query().Get("claude") == "removed" {
+			p.Claude.Note = "The key is removed: Claude can't reach your notes until you make a new one."
+		}
 	}
 	notes := w.v.all()
 	w.side(&p)
@@ -1217,7 +1328,38 @@ func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 		p.Stats.Words += n.Words
 		p.Stats.Bytes += n.Size
 	}
-	w.render(rw, r, "settings", p)
+	return p, nil
+}
+
+// setClaude makes Claude's access key, which Settings then shows this once, or removes it.
+func (w *web) setClaude(rw http.ResponseWriter, r *http.Request) {
+	switch r.PostFormValue("do") {
+	case "make":
+		key, err := w.key.make()
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+		log.Print("Claude's access key made in Settings")
+		r.URL.RawQuery = ""
+		p, err := w.settingsPage(r)
+		if err != nil {
+			w.fail(rw, err)
+			return
+		}
+		p.Here, p.Claude.New = "/settings", key
+		rw.Header().Set("Cache-Control", "no-store")
+		w.render(rw, r, "settings", p)
+	case "remove":
+		if err := w.key.remove(); err != nil {
+			w.fail(rw, err)
+			return
+		}
+		log.Print("Claude's access key removed in Settings")
+		http.Redirect(rw, r, "/settings?claude=removed#claude", http.StatusSeeOther)
+	default:
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+	}
 }
 
 func (w *web) setTheme(rw http.ResponseWriter, r *http.Request) {

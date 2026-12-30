@@ -1,0 +1,121 @@
+{
+  "manifest_version": "0.3",
+  "name": "cahier",
+  "display_name": "Cahier",
+  "version": "1.1.0",
+  "description": "Your Cahier notes in Claude: search, read, write and tag them.",
+  "long_description": "Claude reads and writes the notes in your own Cahier, over HTTPS, with an access key made in Cahier's Settings › Claude: it searches and lists them and your open tasks, reads a note and its pictures, creates notes, adds to them, changes a passage or replaces their text, ticks checkboxes, pins, colors, tags, renames and moves them, and moves a note to the Trash or restores it. Before replacing a passage or a whole note, Cahier keeps a copy in the Trash as \"Title (before Claude)\" unless an earlier copy still covers that change. It can't delete a note for good, empty the Trash, or change notebooks.",
+  "author": {
+    "name": "Stouthart"
+  },
+  "license": "MIT",
+  "icon": "icon.png",
+  "server": {
+    "type": "binary",
+    "entry_point": "server/cahier",
+    "mcp_config": {
+      "command": "${__dirname}/server/cahier",
+      "args": [
+        "mcp"
+      ],
+      "env": {
+        "CAHIER_URL": "${user_config.url}",
+        "CAHIER_KEY": "${user_config.key}"
+      }
+    }
+  },
+  "tools": [
+    {
+      "name": "list_notebooks",
+      "description": "List notebooks"
+    },
+    {
+      "name": "list_notes",
+      "description": "List notes"
+    },
+    {
+      "name": "search_notes",
+      "description": "Search notes"
+    },
+    {
+      "name": "list_tags",
+      "description": "List tags"
+    },
+    {
+      "name": "list_tasks",
+      "description": "List open tasks"
+    },
+    {
+      "name": "read_note",
+      "description": "Read a note"
+    },
+    {
+      "name": "read_attachment",
+      "description": "Read a note's picture or file"
+    },
+    {
+      "name": "list_trash",
+      "description": "List the Trash"
+    },
+    {
+      "name": "create_note",
+      "description": "Create a note"
+    },
+    {
+      "name": "append_to_note",
+      "description": "Add to a note"
+    },
+    {
+      "name": "edit_note",
+      "description": "Change part of a note"
+    },
+    {
+      "name": "update_note",
+      "description": "Replace a note's text"
+    },
+    {
+      "name": "tick_task",
+      "description": "Tick a checkbox"
+    },
+    {
+      "name": "move_note",
+      "description": "Rename or move a note"
+    },
+    {
+      "name": "set_note",
+      "description": "Pin or color a note"
+    },
+    {
+      "name": "tag_note",
+      "description": "Tag a note"
+    },
+    {
+      "name": "trash_note",
+      "description": "Move a note to the Trash"
+    },
+    {
+      "name": "restore_note",
+      "description": "Restore a note"
+    }
+  ],
+  "user_config": {
+    "url": {
+      "type": "string",
+      "title": "Cahier's address",
+      "description": "Where Cahier answers, as in your browser, such as https://cahier.home.example.com:8792",
+      "required": true
+    },
+    "key": {
+      "type": "string",
+      "title": "Access key",
+      "description": "Made in Cahier's Settings › Claude: it starts with cahier_",
+      "required": true,
+      "sensitive": true
+    }
+  },
+  "compatibility": {
+    "platforms": [
+      "darwin"
+    ]
+  }
+}

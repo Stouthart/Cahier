@@ -50,7 +50,7 @@ func TestScan(t *testing.T) {
 	}
 }
 
-// TestOutsideEdits: a note changed, added or removed on the share is seen at the next scan.
+// TestOutsideEdits: a note changed, added or removed in the folder by hand is seen at the next scan.
 func TestOutsideEdits(t *testing.T) {
 	v := newTestVault(t, "A.md", "one #first")
 	file := filepath.Join(v.dir, "A.md")
@@ -150,7 +150,7 @@ func TestPaths(t *testing.T) {
 	}
 }
 
-// TestSymlinkOut: a link on the share to a file outside the notes folder is never read through.
+// TestSymlinkOut: a link in the folder to a file outside the notes folder is never read through.
 func TestSymlinkOut(t *testing.T) {
 	v := newTestVault(t)
 	secret := filepath.Join(t.TempDir(), "secret.md")
@@ -228,7 +228,7 @@ func TestRelocate(t *testing.T) {
 // TestTrash: a note goes to the trash, comes back, and is gone for good after a purge or trashFor.
 func TestTrash(t *testing.T) {
 	v := newTestVault(t, "Work/A.md", "a", "Work/B.md", "b")
-	if err := v.toTrash("Work/A.md"); err != nil {
+	if _, err := v.toTrash("Work/A.md"); err != nil {
 		t.Fatal(err)
 	}
 	if v.get("Work/A.md") != nil {
@@ -279,7 +279,7 @@ func TestTrashScanWaitsForNewTimestamp(t *testing.T) {
 		return now
 	}
 	trashed := make(chan error, 1)
-	go func() { trashed <- v.toTrash("Old.md") }()
+	go func() { _, err := v.toTrash("Old.md"); trashed <- err }()
 	select {
 	case <-moved:
 	case err := <-trashed:
@@ -427,6 +427,27 @@ func TestRemoveDirKeepsFiles(t *testing.T) {
 	}
 }
 
+// TestRemovedNames: a notebook and a section removed in the same second each get an entry of their own in the
+// trash's hidden folder, named by kind and time, under which the folder keeps its path.
+func TestRemovedNames(t *testing.T) {
+	v := newTestVault(t, "A/attachments/a.png", "a", "B/attachments/b.png", "b", "C/S/attachments/c.png", "c")
+	at := time.Unix(1800000000, 0)
+	v.now = func() time.Time { return at }
+	for _, d := range []string{"A", "B", "C/S"} {
+		if err := v.removeDir(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"notebook-1800000000/A", "notebook-1800000000-2/B", "section-1800000000/C/S"} {
+		if _, err := os.Stat(filepath.Join(v.dir, removed, filepath.FromSlash(p))); err != nil {
+			t.Error(err)
+		}
+	}
+	if l := v.removedList(); len(l) != 3 || !l[2].section || !l[1].at.Equal(at) {
+		t.Errorf("removed: %+v", l)
+	}
+}
+
 // TestRemovedFolderPurged: a removed notebook goes from the trash, all of it, after the trash's 30 days.
 func TestRemovedFolderPurged(t *testing.T) {
 	v := newTestVault(t, "Work/attachments/pic.png", "png")
@@ -456,13 +477,13 @@ func TestRemovedFolderPurged(t *testing.T) {
 // TestTrashSameName: a second note of a name the trash has already goes in beside it; both come back.
 func TestTrashSameName(t *testing.T) {
 	v := newTestVault(t, "Inbox/Untitled.md", "first")
-	if err := v.toTrash("Inbox/Untitled.md"); err != nil {
+	if _, err := v.toTrash("Inbox/Untitled.md"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := v.create("Inbox", "", "second"); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.toTrash("Inbox/Untitled.md"); err != nil {
+	if _, err := v.toTrash("Inbox/Untitled.md"); err != nil {
 		t.Fatal(err)
 	}
 	l := v.trashList()
@@ -530,7 +551,7 @@ func TestSaveUnchanged(t *testing.T) {
 	}
 }
 
-// TestWriteChecksFile: a write over the share since the note was read isn't replaced by Cahier's.
+// TestWriteChecksFile: a write to the file by something else since the note was read isn't replaced by Cahier's.
 func TestWriteChecksFile(t *testing.T) {
 	v := newTestVault(t, "A.md", "as read\n")
 	_, was, err := v.readStamped("A.md")
@@ -543,6 +564,28 @@ func TestWriteChecksFile(t *testing.T) {
 	}
 	if got := mustRead(t, v, "A.md"); got != "written on the Mac meanwhile\n" {
 		t.Errorf("the note now holds %q", got)
+	}
+}
+
+// TestClaudeChangeChecksFile: a change of Claude's to a note something else writes between Cahier's read and its write
+// isn't made, and doesn't count as what Claude left there: its next change keeps the text as it is again.
+func TestClaudeChangeChecksFile(t *testing.T) {
+	v := newTestVault(t, "A.md", "as read\n")
+	outside := "written elsewhere meanwhile\n"
+	kept := ""
+	err := v.changeWith("A.md", "", func(s string) (string, error) {
+		os.WriteFile(filepath.Join(v.dir, "A.md"), []byte(outside), 0o600)
+		return "Claude's\n", nil
+	}, &kept)
+	if !errors.Is(err, errConflict) || mustRead(t, v, "A.md") != outside {
+		t.Fatalf("a change over a newer file: %v, the note holds %q", err, mustRead(t, v, "A.md"))
+	}
+	if _, ok := v.claudeLeft["A.md"]; ok {
+		t.Error("a change that wasn't made counts as Claude's")
+	}
+	kept = ""
+	if err := v.changeWith("A.md", "", func(string) (string, error) { return "Claude's\n", nil }, &kept); err != nil || kept == "" {
+		t.Errorf("the next change: %v, kept %q", err, kept)
 	}
 }
 
@@ -630,5 +673,32 @@ func TestFailedMoveKeepsLinks(t *testing.T) {
 	}
 	if got := mustRead(t, v, "Work/Roof.md"); got != text {
 		t.Errorf("after a failed move the note holds %q", got)
+	}
+}
+
+// TestWelcomeNote: a new notes folder starts with the welcome note in the Inbox, tagged, for its owner alone; one
+// that's there, empty too, doesn't.
+func TestWelcomeNote(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "notes")
+	v, err := openVault(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.close)
+	n := v.get(welcomeNote)
+	if n == nil || n.Title != "Welcome to Cahier" || !slices.Equal(n.Tags, []string{"cahier", "claude"}) {
+		t.Fatalf("the welcome note: %+v", n)
+	}
+	if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(welcomeNote))); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("its file: %v %v", info, err)
+	}
+	os.Remove(filepath.Join(dir, filepath.FromSlash(welcomeNote)))
+	again, err := openVault(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(again.close)
+	if len(again.all()) != 0 {
+		t.Errorf("the welcome note came back: %d notes", len(again.all()))
 	}
 }

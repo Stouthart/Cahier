@@ -14,9 +14,9 @@ import (
 	"golang.org/x/term"
 )
 
-// The one command: cahier passwd [-data folder] [-password file] sets a new password from the computer Cahier runs on, for
+// The commands: cahier passwd [-data folder] [-password file] sets a new password from the computer Cahier runs on, for
 // the day the old one is forgotten (in Docker: docker exec -it <name> /cahier passwd). Everything else, the first
-// password and changing it, is done in the browser.
+// password and changing it, is done in the browser. cahier mcp is Claude Desktop's way to Cahier (mcpbridge.go).
 
 // runCommand runs the command args names and reports whether it was one.
 func runCommand(args []string) bool {
@@ -27,6 +27,8 @@ func runCommand(args []string) bool {
 	switch args[0] {
 	case "passwd":
 		err = cmdPasswd(args[1:], os.Stdin, os.Stdout)
+	case "mcp":
+		err = cmdMCP(args[1:], os.Stdin, os.Stdout)
 	default:
 		return false
 	}

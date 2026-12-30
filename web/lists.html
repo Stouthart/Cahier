@@ -23,7 +23,7 @@
 {{define "trash"}}{{template "top" .}}
 <header class="bar"><div class="in">
 <div class="lead">{{template "home"}}<h1 class="saved">{{template "trail" .}}<span class="title">Trash</span>{{with .Trashed}}<span class="count">{{num (len .)}} {{if eq (len .) 1}}note{{else}}notes{{end}}</span>{{end}}</h1></div>
-<div class="actions">{{template "gear" .}}{{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}</div>
+<div class="actions">{{template "gear" .}}{{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}{{if or .Trashed .BinKept}}<a class="pill danger" href="/trash/empty" title="Empty the Trash: deletes its notes for good">Empty</a>{{end}}</div>
 {{template "chips" .}}
 </div></header>
 <main class="cards" id="main" tabindex="-1">
@@ -33,8 +33,23 @@
 <div class="inline"><form method="post" action="/trash/restore"><input type="hidden" name="note" value="{{.Key}}"><button class="pill">Restore</button></form><form method="post" action="/trash/purge"><input type="hidden" name="note" value="{{.Key}}"><button class="pill danger">Delete</button></form></div>
 </div>
 {{end}}</div>
-{{else}}<p class="empty">The Trash is empty.</p>
+{{else}}<p class="empty">{{with .BinKept}}No notes in the Trash. It still holds {{.}}, each for 30 days.{{else}}The Trash is empty.{{end}}</p>
 {{end}}</main>
+{{template "bottom" .}}{{end}}
+
+{{/* Empty the Trash: asked on a page of its own, as no script asks, saying all it holds; Cancel goes back. */}}
+{{define "empty"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<a class="icon desk" href="/trash" title="Back to the Trash" aria-label="Back to the Trash">{{template "i-back"}}</a><h1>{{template "trail" .}}<span class="title">Empty the Trash</span></h1></div>
+<div class="actions"><a class="icon phone" href="/trash" title="Close" aria-label="Back to the Trash">{{template "i-close"}}</a></div>
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+{{template "notes" .}}<section class="section">
+<h2>Delete everything in the Trash for good?</h2>
+<p class="meta">{{.BinWhat}}. None of it can be restored after this.</p>
+<div class="inline"><form method="post" action="/trash/empty"><input type="hidden" name="sum" value="{{.BinSum}}"><button class="pill danger">Empty the Trash</button></form><a class="pill" href="/trash">Cancel</a></div>
+</section>
+</main>
 {{template "bottom" .}}{{end}}
 
 {{/* Notebooks, from Settings, as Courant's Feeds page: Add a notebook, then each notebook as a card that folds open

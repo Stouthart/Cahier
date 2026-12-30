@@ -339,6 +339,7 @@ func describe(n *note, b []byte) {
 	f := parseFront(front)
 	n.Pinned, n.Color = f.pinned, f.color
 	src := []byte(body)
+	n.BodyVer = version(src)
 	doc := parse(src, n.Dir)
 	// plain: everything, for search; shown: the excerpt, with inline code; prose: where tags are found, no code at all.
 	var plain, shown, prose strings.Builder

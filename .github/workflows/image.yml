@@ -1,0 +1,149 @@
+# The container image: built on a version tag (1.1, 1.2, ...) and pushed to ghcr.io/<owner>/cahier as 1.1, 1 and
+# latest, for linux/amd64, linux/arm64 and linux/arm/v7. Run by hand it builds only, or with the box ticked pushes the
+# tag "test". Only the runner's own git and Docker are used: no third-party action. The images the build runs, as the
+# Dockerfile's, are pinned by digest.
+
+name: Image
+
+on:
+  push:
+    tags: ["[0-9]*.[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      push:
+        description: Push the image as the tag test, instead of only building it
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    env:
+      PLATFORMS: linux/amd64,linux/arm64,linux/arm/v7
+    steps:
+      - name: Source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git init -q src
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          GIT_AUTH_HEADER="Authorization: basic $auth" \
+            git -C src --config-env=http.https://github.com/.extraHeader=GIT_AUTH_HEADER \
+              fetch --no-tags --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git -C src checkout -q --detach FETCH_HEAD
+
+      - name: Builder
+        run: |
+          docker buildx create --name cahier --driver docker-container --use \
+            --driver-opt image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      # The image for this runner's platform is started once before anything is pushed: it answers, is closed until it
+      # is set up, takes the setup code from its log and a password, then lets that session in and no one else, says its
+      # version, runs as the user it should, starts its notes with the welcome note, makes a note, keeps the notes and
+      # the password's hash in its volume, readable by that user alone, stops cleanly on SIGTERM, and a new container on
+      # the same volume lets the same password in.
+      - name: Smoke test
+        working-directory: src
+        run: |
+          set -eu
+          version="$(sed -n 's/^const appVersion = "\(.*\)"$/\1/p' main.go)"
+          docker buildx build --platform linux/amd64 --load -t cahier:smoke .
+          docker volume create cahier-smoke >/dev/null
+          docker run -d --name cahier-smoke -p 8792:8792 -v cahier-smoke:/data cahier:smoke
+          up=""
+          for _ in $(seq 1 30); do
+            if curl -fs -o /dev/null http://127.0.0.1:8792/; then up=yes; break; fi
+            sleep 1
+          done
+          [ -n "$up" ] || { docker logs cahier-smoke; echo "it doesn't answer" >&2; exit 1; }
+          [ "$(docker inspect -f '{{.Config.User}}' cahier-smoke)" = 65532:65532 ] || { echo "not the user it should be" >&2; exit 1; }
+          # Closed until a password is set; the code to set it is in the log.
+          closed="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8792/)"
+          [ "$closed" = "303 http://127.0.0.1:8792/setup" ] || { echo "not closed before the setup: $closed" >&2; exit 1; }
+          setup="$(docker logs cahier-smoke 2>&1 | sed -n 's/.*Setup code: \([0-9A-Za-z]*\).*/\1/p' | head -n 1)"
+          [ -n "$setup" ] || { docker logs cahier-smoke; echo "no setup code in the log" >&2; exit 1; }
+          code="$(curl -s -o /dev/null -c /tmp/smoke.jar -w '%{http_code}' -X POST -H 'Sec-Fetch-Site: same-origin' \
+            --data-urlencode "token=$setup" --data-urlencode 'password=smoke test password' \
+            --data-urlencode 'again=smoke test password' http://127.0.0.1:8792/setup)"
+          [ "$code" = 303 ] || { docker logs cahier-smoke; echo "the setup gave $code, not 303" >&2; exit 1; }
+          # Check the setup session, then sign out and sign in through the login form.
+          [ "$(curl -s -o /dev/null -b /tmp/smoke.jar -w '%{http_code}' http://127.0.0.1:8792/)" = 200 ] || { echo "the session is not let in" >&2; exit 1; }
+          code="$(curl -s -o /dev/null -b /tmp/smoke.jar -w '%{http_code}' -X POST \
+            -H 'Sec-Fetch-Site: same-origin' http://127.0.0.1:8792/logout)"
+          [ "$code" = 303 ] || { echo "signing out gave $code, not 303" >&2; exit 1; }
+          closed="$(curl -s -o /dev/null -b /tmp/smoke.jar -w '%{http_code} %{redirect_url}' http://127.0.0.1:8792/)"
+          [ "$closed" = "303 http://127.0.0.1:8792/login?next=%2F" ] || { echo "open without a session: $closed" >&2; exit 1; }
+          code="$(curl -s -o /dev/null -c /tmp/smoke.jar -w '%{http_code}' -H 'Sec-Fetch-Site: same-origin' \
+            --data-urlencode 'password=smoke test password' http://127.0.0.1:8792/login)"
+          [ "$code" = 303 ] || { echo "signing in gave $code, not 303" >&2; exit 1; }
+          [ "$(curl -s -o /dev/null -b /tmp/smoke.jar -w '%{http_code}' http://127.0.0.1:8792/)" = 200 ] || { echo "the login session is not let in" >&2; exit 1; }
+          curl -fsS -b /tmp/smoke.jar http://127.0.0.1:8792/ > /tmp/smoke.html
+          grep -qF "Cahier $version" /tmp/smoke.html || { echo "the page doesn't say Cahier $version" >&2; exit 1; }
+          grep -qF "Welcome to Cahier" /tmp/smoke.html || { echo "no welcome note" >&2; exit 1; }
+          made="$(curl -s -o /dev/null -b /tmp/smoke.jar -w '%{http_code} %{redirect_url}' -X POST \
+            -H 'Sec-Fetch-Site: same-origin' --data-urlencode 'folder=' http://127.0.0.1:8792/new)"
+          [ "$made" = "303 http://127.0.0.1:8792/edit/Inbox/Untitled?new=1" ] || { docker logs cahier-smoke; echo "making a note gave $made" >&2; exit 1; }
+          # Each file in the volume, its mode and owner: the folders, the notes and the password's hash for user 65532
+          # alone.
+          docker cp cahier-smoke:/data - | tar -tvf - > /tmp/smoke.list
+          for d in data/ data/notes/ data/notes/Inbox/; do
+            grep -Eq "^drwx------ 65532/65532 .* $d\$" /tmp/smoke.list || { cat /tmp/smoke.list; echo "$d isn't for user 65532 alone" >&2; exit 1; }
+          done
+          for f in password sessions.json "notes/Inbox/Welcome to Cahier.md" notes/Inbox/Untitled.md; do
+            grep -Eq "^-rw------- 65532/65532 .* data/$f\$" /tmp/smoke.list || { cat /tmp/smoke.list; echo "no $f for user 65532 alone" >&2; exit 1; }
+          done
+          # SIGTERM, then 5 seconds at most for requests: Docker's own 10 would end it with SIGKILL, exit code 137.
+          start="$(date +%s)"
+          docker stop cahier-smoke >/dev/null
+          took=$(($(date +%s) - start))
+          code="$(docker inspect -f '{{.State.ExitCode}}' cahier-smoke)"
+          [ "$code" = 0 ] && [ "$took" -le 6 ] || { docker logs cahier-smoke; echo "stopped in ${took}s with $code" >&2; exit 1; }
+          docker rm cahier-smoke >/dev/null
+          # A new container on the same volume is set up already: it asks for the password, and takes the same one.
+          docker run -d --name cahier-smoke -p 8792:8792 -v cahier-smoke:/data cahier:smoke
+          up=""
+          for _ in $(seq 1 30); do
+            if curl -fs -o /dev/null http://127.0.0.1:8792/; then up=yes; break; fi
+            sleep 1
+          done
+          [ -n "$up" ] || { docker logs cahier-smoke; echo "the new container doesn't answer" >&2; exit 1; }
+          closed="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' http://127.0.0.1:8792/)"
+          [ "$closed" = "303 http://127.0.0.1:8792/login?next=%2F" ] || { docker logs cahier-smoke; echo "the new container isn't set up: $closed" >&2; exit 1; }
+          code="$(curl -s -o /dev/null -c /tmp/smoke.again -w '%{http_code}' -H 'Sec-Fetch-Site: same-origin' \
+            --data-urlencode 'password=smoke test password' http://127.0.0.1:8792/login)"
+          [ "$code" = 303 ] || { echo "signing in to the new container gave $code, not 303" >&2; exit 1; }
+          [ "$(curl -s -o /dev/null -b /tmp/smoke.again -w '%{http_code}' http://127.0.0.1:8792/)" = 200 ] || { echo "the new container doesn't let the password in" >&2; exit 1; }
+          echo "smoke test passed: closed until set up, signed in, Cahier $version, the welcome note and a new one on the volume for user 65532 alone, stopped in ${took}s, the same password in a new container"
+
+      - name: Log in
+        if: github.event_name == 'push' || inputs.push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build
+        working-directory: src
+        run: |
+          set -eu
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          version="$(sed -n 's/^const appVersion = "\(.*\)"$/\1/p' main.go)"
+          tags=""
+          push=""
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # a tag is a version: it must be the one the program says, or a wrong image would carry the name
+            [ "$GITHUB_REF_NAME" = "$version" ] || { echo "tag $GITHUB_REF_NAME, but main.go says $version" >&2; exit 1; }
+            tags="-t $image:$version -t $image:${version%%.*} -t $image:latest"
+            push=--push
+          elif [ "${{ inputs.push }}" = true ]; then
+            tags="-t $image:test"
+            push=--push
+          fi
+          # shellcheck disable=SC2086 # the tags are words on purpose
+          docker buildx build --platform "$PLATFORMS" $tags $push --provenance=false \
+            --build-arg "VERSION=$version" --build-arg "REVISION=$(git rev-parse HEAD)" \
+            --build-arg "CREATED=$(date -u +%Y-%m-%dT%H:%M:%SZ)" .

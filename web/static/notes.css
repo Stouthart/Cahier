@@ -412,3 +412,9 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
   .editor .tools, .drop, #about { display: none !important; }
   .editor .rich, .editor textarea { min-height: 0; }
 }
+
+/* Settings › Claude: a new key, shown once, in its own block above the buttons; monospaced, as wide as it needs. */
+#claude .newkey { display: grid; gap: 6px; margin: 0 0 var(--gap); }
+#claude .newkey .field { width: min(100%, 460px); }
+#claude .newkey input { font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; }
+#claude .newkey .meta { margin: 0; }
