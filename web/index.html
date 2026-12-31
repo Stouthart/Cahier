@@ -16,12 +16,13 @@
 {{end}}<main class="grid{{if .List}} rows{{end}}{{if .Pinned}} favs{{end}}" id="main" tabindex="-1">
 {{range .Cards}}<article class="card{{with .Color}} c-{{.}}{{end}}">
 {{if .Image}}<img src="{{.Image}}" alt="" loading="lazy" decoding="async">{{end}}
-<div class="text"><h2><a class="open" href="{{.Addr}}">{{.Title}}</a></h2><p class="meta"><span class="acts"><button class="fav{{if .Pinned}} on{{end}}" form="{{if .Pinned}}unpin{{else}}pin{{end}}" name="note" value="{{.Key}}" aria-label="Pin {{.Title}}" aria-pressed="{{if .Pinned}}true{{else}}false{{end}}" title="{{if .Pinned}}Unpin{{else}}Pin{{end}}"></button></span>{{if .Where}}<a class="src" href="{{.WhereAt}}">{{.Where}}</a> · {{end}}{{age .Mod}}{{if .Open}} · {{.Open}} open{{else if .Done}} · all done{{end}}</p>{{if .Excerpt}}<p class="sum">{{.Excerpt}}</p>{{end}}</div>
-<div class="swipe"><button{{if .Pinned}} class="on"{{end}} form="{{if .Pinned}}unpin{{else}}pin{{end}}" name="note" value="{{.Key}}" aria-label="Pin {{.Title}}" aria-pressed="{{if .Pinned}}true{{else}}false{{end}}" title="{{if .Pinned}}Unpin{{else}}Pin{{end}}"></button></div>
+<div class="text"><h2><a class="open" href="{{.Addr}}">{{.Title}}</a></h2><p class="meta"><span class="acts">{{if .Share}}<button type="button" class="share" data-note="{{.Addr}}" aria-label="Share {{.Title}}" title="Share" hidden></button>{{end}}<button class="fav{{if .Pinned}} on{{end}}" form="{{if .Pinned}}unpin{{else}}pin{{end}}" name="note" value="{{.Key}}" aria-label="Pin {{.Title}}" aria-pressed="{{if .Pinned}}true{{else}}false{{end}}" title="{{if .Pinned}}Unpin{{else}}Pin{{end}}"></button></span>{{if .Where}}<a class="src" href="{{.WhereAt}}">{{.Where}}</a> · {{end}}{{age .Mod}}{{if .Open}} · {{.Open}} open{{else if .Done}} · all done{{end}}</p>{{if .Excerpt}}<p class="sum">{{.Excerpt}}</p>{{end}}</div>
+<div class="swipe">{{if .Share}}<button type="button" class="share" data-note="{{.Addr}}" aria-label="Share {{.Title}}" title="Share" hidden></button>{{end}}<button{{if .Pinned}} class="on"{{end}} form="{{if .Pinned}}unpin{{else}}pin{{end}}" name="note" value="{{.Key}}" aria-label="Pin {{.Title}}" aria-pressed="{{if .Pinned}}true{{else}}false{{end}}" title="{{if .Pinned}}Unpin{{else}}Pin{{end}}"></button></div>
 </article>
 {{else}}{{if .Search}}{{with .Query}}<p class="empty">No notes match.</p>{{end}}{{else if .Pinned}}<p class="empty">No pinned notes. Pin one with the pin on its card or its page.</p>{{else if .Tags}}<p class="empty">No notes with this tag.</p>{{else if .All}}<p class="empty">No notes yet. Start one with the + button.</p>{{else}}<p class="empty">No notes here yet. Start one with the + button.</p>{{end}}
 {{end}}</main>
 <form id="pin" method="post" action="/pin" hidden><input type="hidden" name="on" value="1"><input type="hidden" name="back" value="{{.Here}}"></form>
 <form id="unpin" method="post" action="/pin" hidden><input type="hidden" name="on" value="0"><input type="hidden" name="back" value="{{.Here}}"></form>
 {{template "pager" .}}
-{{template "bottom" .}}{{end}}
+{{if .Cards}}<script src="/static/share.js?v={{.V}}" defer></script>
+{{end}}{{template "bottom" .}}{{end}}

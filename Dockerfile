@@ -8,7 +8,8 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 ARG TARGETOS TARGETARCH TARGETVARIANT
-# GOARM is the 7 of linux/arm/v7, and empty for the others. -trimpath and -ldflags as the documented build.
+# GOARM is the 7 of linux/arm/v7, and empty for the others. -trimpath and -ldflags as the documented build; the
+# default.pgo next to main.go, where there is one, is picked up by go build by itself.
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} \
     go build -trimpath -ldflags='-s -w' -o /out/cahier . \
  && mkdir /out/data

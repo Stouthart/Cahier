@@ -147,7 +147,8 @@ func (tickRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
 }
 
 // policy cleans a rendered note: what bluemonday's user content policy allows, the checkboxes' buttons, the headings'
-// and footnotes' ids, classes, and tables' alignment. Links to other sites open in a tab of their own.
+// and footnotes' ids, classes, tables' alignment, and a numbered list's first number (start, as Markdown writes it:
+// up to 9 digits). Links to other sites open in a tab of their own.
 var policy = func() *bluemonday.Policy {
 	p := bluemonday.UGCPolicy()
 	p.AllowElements("button")
@@ -160,6 +161,7 @@ var policy = func() *bluemonday.Policy {
 	p.AllowAttrs("id").Matching(regexp.MustCompile(`^[\p{L}\p{N}_:.-]+$`)).OnElements("h1", "h2", "h3", "h4", "h5", "h6", "li", "sup", "div")
 	p.AllowAttrs("class").Matching(regexp.MustCompile(`^[\w -]+$`)).Globally()
 	p.AllowAttrs("align").Matching(regexp.MustCompile(`^(left|center|right)$`)).OnElements("th", "td")
+	p.AllowAttrs("start").Matching(regexp.MustCompile(`^[0-9]{1,9}$`)).OnElements("ol")
 	p.AllowElements("mark", "kbd", "details", "summary", "sub", "sup", "u")
 	p.AddTargetBlankToFullyQualifiedLinks(true)
 	return p

@@ -30,12 +30,12 @@ var webFS embed.FS
 
 const (
 	pageSize = 60
-	// The pages have no script, but for a note's and the editor's: a note's page may load /static/note.js (a click on
-	// its words opens the editor there), the editor's /static/editor.js, and give the styles the editor makes the
-	// nonce its page has (editCSP).
+	// The pages have no script, but for the lists', a note's and the editor's: a list of cards and a note's page may
+	// load /static/share.js (Share: the system's share sheet), the editor's /static/editor.js, and give the styles the
+	// editor makes the nonce its page has (editCSP).
 	csp = "default-src 'self'; img-src * data: blob:; script-src 'none'; base-uri 'none'; form-action 'self'; " +
 		"frame-ancestors 'none'"
-	noteCSP = "default-src 'self'; img-src * data: blob:; script-src 'self'; base-uri 'none'; form-action 'self'; " +
+	scriptCSP = "default-src 'self'; img-src * data: blob:; script-src 'self'; base-uri 'none'; form-action 'self'; " +
 		"frame-ancestors 'none'"
 	editCSP = "default-src 'self'; img-src * data: blob:; script-src 'self'; style-src 'self' 'nonce-%s'; " +
 		"base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -57,7 +57,7 @@ type web struct {
 // page is what every template gets.
 type page struct {
 	Title  string
-	Parent string // the page above this one in the breadcrumb: a note's folder, a section's notebook; "" for none
+	Parent string // the page above this one in the breadcrumb: a section's notebook; "" for none (a note's title stands alone)
 	Up     string // where Parent links
 	V      string
 	Theme  string
@@ -163,6 +163,7 @@ type card struct {
 	Pinned  bool
 	Open    int // checkboxes not ticked
 	Done    int
+	Share   bool // words or a picture to share, and not too large to read
 }
 
 type noteView struct {
@@ -464,11 +465,11 @@ func neighbors(p *page) (next, prev string) {
 		}
 		order = append(order, addr)
 	}
-	add("/pinned", p.Pinned)
-	add("/todo", p.Todo)
 	for _, t := range p.TagList {
 		add(t.Addr, t.On)
 	}
+	add("/pinned", p.Pinned)
+	add("/todo", p.Todo)
 	add("/trash", p.Trash)
 	if i < 0 || p.Search || p.N != nil {
 		return "", ""
@@ -501,7 +502,7 @@ func lastName(d string) string { return d[strings.LastIndexByte(d, '/')+1:] }
 
 func toCard(n *note) card {
 	c := card{Key: keyOf(n.Path), Addr: noteAddr(n.Path), Title: n.Title, Mod: n.Mod.Unix(), Excerpt: n.Excerpt,
-		Image: n.Image, Color: n.Color, Pinned: n.Pinned}
+		Image: n.Image, Color: n.Color, Pinned: n.Pinned, Share: !n.Big && (n.Words > 0 || n.Image != "")}
 	if n.Dir != "" {
 		c.Where, c.WhereAt = lastName(n.Dir), folderAddr(n.Dir)
 	}
@@ -580,6 +581,9 @@ func (w *web) list(rw http.ResponseWriter, r *http.Request) {
 	}
 	for _, n := range shown[from:to] {
 		p.Cards = append(p.Cards, toCard(n))
+	}
+	if len(p.Cards) > 0 {
+		rw.Header().Set("Content-Security-Policy", scriptCSP) // share.js
 	}
 	w.render(rw, r, "index", p)
 }
@@ -691,10 +695,7 @@ func (w *web) show(rw http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	pg := page{Title: n.Title, Path: noteAddr(n.Path), Here: r.URL.RequestURI(), Folder: n.Dir}
-	if n.Dir != "" {
-		pg.Parent, pg.Up = lastName(n.Dir), folderAddr(n.Dir)
-	}
+	pg := page{Title: n.Title, Path: noteAddr(n.Path), Here: r.URL.RequestURI(), Folder: n.Dir} // the trail: its title alone
 	pg.Back = localPath(cmp.Or(r.URL.Query().Get("back"), folderAddr(n.Dir)))
 	if pg.Back == pg.Path {
 		pg.Back = folderAddr(n.Dir)
@@ -702,7 +703,6 @@ func (w *web) show(rw http.ResponseWriter, r *http.Request) {
 	w.side(&pg)
 	pg.N = w.view(n)
 	if !n.Big { // a big one's page says so, and no more
-		rw.Header().Set("Content-Security-Policy", noteCSP)
 		b, err := w.v.readFile(n.Path)
 		if err != nil {
 			w.fail(rw, err)
@@ -711,6 +711,9 @@ func (w *web) show(rw http.ResponseWriter, r *http.Request) {
 		pg.Ver = version(b)
 		_, body := splitFront(string(b))
 		pg.Doc = render([]byte(body), n.Dir)
+		if pg.Doc != "" { // share.js, for its Share: an empty note has none, and runs no script
+			rw.Header().Set("Content-Security-Policy", scriptCSP)
+		}
 	}
 	w.render(rw, r, "note", pg)
 }
@@ -745,10 +748,7 @@ func (w *web) edit(rw http.ResponseWriter, r *http.Request) {
 
 func (w *web) editPage(rw http.ResponseWriter, r *http.Request, n *note, text, ver, problem string, status int) {
 	p := page{Title: n.Title, Path: editAddr(n.Path), Here: editAddr(n.Path), Folder: n.Dir, Text: text, Ver: ver,
-		Back: noteAddr(n.Path), Err: problem, Colors: colors}
-	if n.Dir != "" {
-		p.Parent, p.Up = lastName(n.Dir), folderAddr(n.Dir)
-	}
+		Back: noteAddr(n.Path), Err: problem, Colors: colors} // the trail: its title alone, as on its page
 	w.side(&p)
 	p.N = w.view(n)
 	p.Folders = []folderOpt{{Dir: "", Label: "No notebook", On: n.Dir == ""}}

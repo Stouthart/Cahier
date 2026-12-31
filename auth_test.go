@@ -792,9 +792,9 @@ func TestLoginAddressesAreReserved(t *testing.T) {
 	}
 }
 
-// Cahier has no script but a note's page's and the editor's: the sign-in and the setup are plain forms, the policy
-// forbids scripts on every other page, and no page's markup has an inline script, an event handler or a javascript:
-// address; a note's page loads only note.js, the editor's only its own bundle.
+// Cahier has no script but a list of cards', a note's page's and the editor's: the sign-in and the setup are plain
+// forms, the policy forbids scripts on every other page, and no page's markup has an inline script, an event handler
+// or a javascript: address; a list and a note's page load only share.js, the editor's only its own bundle.
 func TestNoScript(t *testing.T) {
 	l := withPassword(t)
 	c := l.signIn("")
@@ -811,14 +811,15 @@ func TestNoScript(t *testing.T) {
 	if got := setup.do("GET", "/setup", nil, "").Header().Get("Content-Security-Policy"); !strings.Contains(got, "script-src 'none'") {
 		t.Errorf("/setup: the policy is %q", got)
 	}
-	handler := regexp.MustCompile(`(?i)<script(?: src="/static/editor\.js[^"]*" data-markdown="/static/markdown\.js[^"]*" data-nonce="[^"]*" defer></script>| src="/static/note\.js[^"]*" defer></script>)?|\son[a-z]+\s*=|javascript:`)
+	handler := regexp.MustCompile(`(?i)<script(?: src="/static/editor\.js[^"]*" data-markdown="/static/markdown\.js[^"]*" data-nonce="[^"]*" defer></script>| src="/static/share\.js[^"]*" defer></script>)?|\son[a-z]+\s*=|javascript:`)
 	err := fs.WalkDir(webFS, "web", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".html") {
 			return err
 		}
 		b, err := fs.ReadFile(webFS, path)
 		for _, m := range handler.FindAll(b, -1) {
-			if !(path == "web/edit.html" && strings.Contains(string(m), "editor.js")) && !(path == "web/note.html" && strings.Contains(string(m), "note.js")) {
+			if !(path == "web/edit.html" && strings.Contains(string(m), "editor.js")) &&
+				!((path == "web/note.html" || path == "web/index.html") && strings.Contains(string(m), "share.js")) {
 				t.Errorf("%s has %q", path, m)
 			}
 		}

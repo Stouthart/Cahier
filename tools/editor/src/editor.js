@@ -665,42 +665,6 @@ function pasteText(text, $context, plain) {
   return Slice.maxOpen(parse(text).content);
 }
 
-// place puts the caret in the i-th block that holds text, off letters in, and scrolls it to height y; the block is
-// the one nearest i whose words start as snip, so a block the page and the editor count differently (raw HTML) doesn't
-// send the caret elsewhere.
-function place(i, off, y, snip) {
-  const blocks = [], bare = (s) => s.replace(/\s+/g, "");
-  view.state.doc.descendants((n, pos) => {
-    if (!n.isTextblock) return true;
-    blocks.push({ n, pos });
-    return false;
-  });
-  let k = -1;
-  blocks.forEach((b, j) => {
-    if (snip && bare(b.n.textContent).slice(0, 24) === snip && (k < 0 || Math.abs(j - i) < Math.abs(k - i))) k = j;
-  });
-  if (k < 0 && i < blocks.length) k = i;
-  if (k < 0) return view.focus();
-  const { n, pos } = blocks[k];
-  let p = pos + 1, left = off;
-  for (let j = 0; j < n.childCount && left > 0; j++) {
-    const c = n.child(j);
-    if (c.isText) {
-      const t = Math.min(left, c.text.length);
-      p += t;
-      left -= t;
-      if (t < c.text.length) break;
-    } else {
-      if (c.type === nodes.hard_break || c.type === nodes.soft_break) left--; // a line break is a letter on the page
-      p += c.nodeSize;
-    }
-  }
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, p)));
-  view.focus();
-  const c = view.coordsAtPos(p);
-  window.scrollBy(0, (c.top + c.bottom) / 2 - y);
-}
-
 if (form && area) {
   setBase(form.dataset.base);
   richText = area.value;
@@ -747,12 +711,10 @@ if (form && area) {
   showTools();
   let wanted = "rich";
   try { wanted = localStorage.getItem("cahier-editor") || "rich"; } catch { /* a private window */ }
-  // A click on the note's words came here (note.js): the caret goes where it was, at the height it was clicked.
-  const at = /^#at=(\d+),(\d+),(-?\d+),(.*)$/.exec(location.hash);
-  if (at) window.history.replaceState(null, "", location.pathname + location.search); // history is ProseMirror's here
-  const focus = !!at || area.hasAttribute("autofocus") || new URLSearchParams(location.search).has("new");
+  const md = document.getElementById("view"); // M↓, gone on a phone (.wide): there the rich editor, with no way out of the text
+  if (md && md.checkVisibility && !md.checkVisibility()) wanted = "rich";
+  const focus = area.hasAttribute("autofocus") || new URLSearchParams(location.search).has("new");
   if (wanted === "markdown") toMarkdown(focus);
-  else if (at) place(+at[1], +at[2], +at[3], decodeURIComponent(at[4]));
   else if (focus) view.focus();
 
   // Done, Move and Rename, a color and Move to Trash wait for a file on its way in and for every save, the typing of a

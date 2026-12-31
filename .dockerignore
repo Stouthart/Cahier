@@ -4,5 +4,6 @@
 !go.sum
 !*.go
 *_test.go
+!default.pgo
 !web/
 !web/**

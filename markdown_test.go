@@ -50,6 +50,17 @@ func TestRenderLinks(t *testing.T) {
 	}
 }
 
+// TestRenderListStart: a numbered list keeps its first number through the cleaning, 0 too; one from 1 has none, and
+// a start that isn't a number of up to 9 digits goes.
+func TestRenderListStart(t *testing.T) {
+	for in, want := range map[string]string{"0. zero\n1. one\n": `<ol start="0">`, "3. three\n": `<ol start="3">`, "1. one\n": "<ol>",
+		`<ol start="-1"><li>x</li></ol>`: "<ol>", `<ol start="1e3"><li>x</li></ol>`: "<ol>"} {
+		if got := string(render([]byte(in), "")); !strings.Contains(got, want) {
+			t.Errorf("%q: no %s in\n%s", in, want, got)
+		}
+	}
+}
+
 // TestRenderTicks: each checkbox is a button of the tick form, numbered as tick counts them.
 func TestRenderTicks(t *testing.T) {
 	got := string(render([]byte("- [ ] a\n- [x] b\n  - [ ] c\n\n1. [ ] d\n\n```\n- [ ] not a box\n```\n"), ""))

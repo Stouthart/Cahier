@@ -49,23 +49,88 @@ var testNotes = []string{
 	"Inbox/Idea.md", "An idea\n",
 }
 
-// TestPages: every page answers, and only the editor's may run a script: its own, by a nonce new each time.
+// TestPages: every page answers, and only a list of cards, a note's page and the editor's may run a script: their own,
+// the editor's by a nonce new each time.
 func TestPages(t *testing.T) {
 	l, c := notesWeb(t, testNotes...)
-	for _, p := range []string{"/", "/pinned", "/f/Work", "/tag/urgent", "/search?q=idea", "/todo", "/trash", "/notebooks", "/settings"} {
+	for _, p := range []string{"/", "/pinned", "/f/Work", "/tag/urgent", "/search?q=idea", "/todo", "/trash", "/notebooks", "/settings", "/search?q=nothing"} {
 		rec := l.do("GET", p, nil, "", c)
 		if rec.Code != 200 {
 			t.Errorf("%s: %d", p, rec.Code)
 			continue
 		}
-		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "script-src 'none'") {
+		cards := strings.Contains(rec.Body.String(), `<article class="card`)
+		want := "script-src 'none'"
+		if cards {
+			want = "script-src 'self';"
+		}
+		if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, want) {
 			t.Errorf("%s: the policy is %q", p, csp)
 		}
+		if cards != strings.Contains(rec.Body.String(), `<script src="/static/share.js?v=`) || strings.Contains(rec.Body.String(), "<script>") {
+			t.Errorf("%s: share.js where there are no cards, or none where there are", p)
+		}
 	}
-	// A note's page runs its own script only: a click on its words opens the editor there.
+	// A note's page has Edit, then one capsule of Share (hidden until share.js shows it, and gone on a phone: .wide)
+	// and Pin, which stays on a phone. Its trail is its title alone, without the folder.
+	if body := l.do("GET", "/n/Work/Plan", nil, "", c).Body.String(); !strings.Contains(body, `<div class="capsule"><button type="button" class="icon share wide" data-note="/n/Work/Plan" title="Share" aria-label="Share" hidden>`) ||
+		!regexp.MustCompile(`(?s)accesskey="e"[^>]*>.*?</a>\s*<div class="capsule">.*?action="/pin">.*?</form></div>`).MatchString(body) || !strings.Contains(body, `<script src="/static/share.js?v=`) {
+		t.Error("a note's page has no Share, or Share and Pin aren't one capsule after Edit, Pin kept on a phone")
+	}
+	for _, a := range []string{"/n/Work/Plan", "/edit/Work/Plan"} {
+		if body := l.do("GET", a, nil, "", c).Body.String(); strings.Contains(body, `class="parent`) {
+			t.Errorf("%s: the trail names the note's folder", a)
+		}
+	}
+	// The editor's Color and M↓ are one capsule, as both change how the note looks; M↓ goes on a phone (.wide).
+	if body := l.do("GET", "/edit/Work/Plan", nil, "", c).Body.String(); !regexp.MustCompile(`<div class="capsule"><button type="button" class="icon paint"[^>]*>.*?</button><button type="button" class="icon wide" id="view"[^>]*>.*?</button></div>`).MatchString(body) {
+		t.Error("the editor's Color and M↓ aren't one capsule")
+	}
+	// Without the sidebar Tags is a tab of its own, before Lists, with the tags in its menu, chosen on a tag's page;
+	// the Lists menu has no Tags, the sidebar's Lists card has, first.
+	if body := l.do("GET", "/tag/urgent", nil, "", c).Body.String(); !strings.Contains(body, `<button class="chip tagged on" aria-current="true" popovertarget="tagged">`) ||
+		!strings.Contains(body, `<button class="chip saved" popovertarget="saved">`) ||
+		!regexp.MustCompile(`<div class="menu phone" id="tagged" popover><nav class="list tag-list" aria-label="Tags"><a class="on" aria-current="page" href="/tag/urgent">`).MatchString(body) ||
+		strings.Contains(body, `id="tags-menu"`) || !strings.Contains(body, `id="tags-side"`) ||
+		!regexp.MustCompile(`popovertarget="tagged">.*\n<button class="chip saved"`).MatchString(body) ||
+		!regexp.MustCompile(`<nav class="list" aria-label="Lists">\n<div class="node tags">`).MatchString(body) {
+		t.Error("a tag's page: no Tags tab chosen with its menu, or Tags still in the Lists menu, or not in the sidebar")
+	}
+	// Todo has no View: its task cards have no list view. Search stays, as on every list; the others keep View.
+	if body := l.do("GET", "/todo", nil, "", c).Body.String(); strings.Contains(body, `action="/settings/view"`) || !strings.Contains(body, `aria-label="Search"`) {
+		t.Error("Todo has View, or no Search")
+	}
+	if body := l.do("GET", "/", nil, "", c).Body.String(); !strings.Contains(body, `action="/settings/view"`) {
+		t.Error("All has no View")
+	}
+	// Move to Trash is the editor's, not a note's page's.
+	if body := l.do("GET", "/n/Work/Plan", nil, "", c).Body.String(); strings.Contains(body, `action="/remove"`) {
+		t.Error("a note's page has Move to Trash")
+	}
+	// A note's page runs share.js only.
 	if rec := l.do("GET", "/n/Work/Plan", nil, "", c); !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self';") ||
-		!strings.Contains(rec.Body.String(), `<script src="/static/note.js?v=`) || strings.Contains(rec.Body.String(), "<script>") {
+		!strings.Contains(rec.Body.String(), `<script src="/static/share.js?v=`) || strings.Contains(rec.Body.String(), "<script>") {
 		t.Errorf("a note's page: %q", rec.Header().Get("Content-Security-Policy"))
+	}
+	// Share: on a card with words or a picture, twice (beside the pin, and in the swipe), hidden until share.js finds
+	// the browser can share files; none on an empty note's card or a note too large to read.
+	os.WriteFile(filepath.Join(l.w.v.dir, "Inbox", "Blank.md"), nil, 0o600)
+	os.WriteFile(filepath.Join(l.w.v.dir, "Inbox", "Huge.md"), []byte(strings.Repeat("word ", maxNote/4)), 0o600)
+	l.w.v.scan()
+	body := l.do("GET", "/", nil, "", c).Body.String()
+	share := func(addr string) int {
+		return strings.Count(body, `<button type="button" class="share" data-note="`+addr+`" aria-label="Share `)
+	}
+	if share("/n/Work/Plan") != 2 || share("/n/Inbox/Idea") != 2 || share("/n/Inbox/Blank") != 0 || share("/n/Inbox/Huge") != 0 ||
+		strings.Count(body, `class="share"`) != strings.Count(body, `title="Share" hidden></button>`) {
+		t.Errorf("Share: Plan %d, Idea %d, Blank %d, Huge %d", share("/n/Work/Plan"), share("/n/Inbox/Idea"), share("/n/Inbox/Blank"), share("/n/Inbox/Huge"))
+	}
+	// An empty note's page, and a big one's, have no Share, so no script and a policy that allows none.
+	for _, addr := range []string{"/n/Inbox/Blank", "/n/Inbox/Huge"} {
+		rec := l.do("GET", addr, nil, "", c)
+		if rec.Header().Get("Content-Security-Policy") != csp || strings.Contains(rec.Body.String(), "<script") {
+			t.Errorf("%s: a script, or a policy that allows one: %q", addr, rec.Header().Get("Content-Security-Policy"))
+		}
 	}
 	nonce := regexp.MustCompile(`'nonce-([^']+)'`)
 	var seen string

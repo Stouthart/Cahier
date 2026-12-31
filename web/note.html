@@ -1,12 +1,16 @@
 {{/* A note, rendered, in one card as wide as Courant's List view: its checkboxes tick with a tap (the tick form,
-   below: a button each, no script). The header: the way back, the note's folder in the trail, and on the right Edit and
-   Pin (green while pinned, as Courant's hearts). Under the card, when it was edited, its words and its tags. */}}
+   below: a button each, no script). The header: the way back, the note's title alone in the trail (no folder), and on
+   the right Edit and one capsule of Share (share.js, where the browser can share files: the system's share sheet,
+   with the note's pictures) and Pin (green while pinned, as Courant's hearts). On a phone (.wide) Share goes, left to
+   the card's swipe; Pin stays. Move to Trash is the editor's. Under the card, when it was edited, its words and its
+   tags. */}}
 {{define "note"}}{{template "top" .}}
 <header class="bar"><div class="in">
 <div class="lead">{{template "home"}}<a class="icon desk" href="{{.Back}}" title="Back" aria-label="Back">{{template "i-back"}}</a><h1>{{template "trail" .}}<span class="title">{{.Title}}</span>{{with .N.Open}}<span class="count">{{num .}} open</span>{{end}}</h1></div>
 <div class="actions">
-{{if not .N.Big}}<a class="icon" href="{{.N.EditAddr}}" data-edit accesskey="e" title="Edit · ⌃⌥E" aria-label="Edit">{{template "i-edit"}}</a>{{end}}
-<form method="post" action="/pin"><input type="hidden" name="note" value="{{.N.Key}}"><input type="hidden" name="on" value="{{if .N.Pinned}}0{{else}}1{{end}}"><input type="hidden" name="back" value="{{.Here}}"><button class="icon pin{{if .N.Pinned}} on{{end}}" accesskey="i" aria-pressed="{{if .N.Pinned}}true{{else}}false{{end}}" title="{{if .N.Pinned}}Unpin{{else}}Pin{{end}} · ⌃⌥I" aria-label="Pin">{{template "i-pin"}}</button></form>
+{{if not .N.Big}}<a class="icon" href="{{.N.EditAddr}}" accesskey="e" title="Edit · ⌃⌥E" aria-label="Edit">{{template "i-edit"}}</a>{{end}}
+<div class="capsule">{{if and .Doc (not .N.Big)}}<button type="button" class="icon share wide" data-note="{{.N.Addr}}" title="Share" aria-label="Share" hidden>{{template "i-share"}}</button>{{end}}
+<form method="post" action="/pin"><input type="hidden" name="note" value="{{.N.Key}}"><input type="hidden" name="on" value="{{if .N.Pinned}}0{{else}}1{{end}}"><input type="hidden" name="back" value="{{.Here}}"><button class="icon pin{{if .N.Pinned}} on{{end}}" accesskey="i" aria-pressed="{{if .N.Pinned}}true{{else}}false{{end}}" title="{{if .N.Pinned}}Unpin{{else}}Pin{{end}} · ⌃⌥I" aria-label="Pin">{{template "i-pin"}}</button></form></div>
 {{template "gear" .}}
 </div>
 </div></header>
@@ -15,5 +19,5 @@
 {{template "notes" .}}<article class="section doc{{with .N.Color}} c-{{.}}{{end}}">{{if .N.Big}}<p class="meta">This note is too large to show here: open it on the drive.</p>{{else if .Doc}}{{.Doc}}{{else}}<p class="meta">Nothing here yet. <a class="link" href="{{.N.EditAddr}}">Write something</a>.</p>{{end}}</article>
 <p class="about meta">Edited {{ago .N.Mod.Unix}} · {{num .N.Words}} {{if eq .N.Words 1}}word{{else}}words{{end}}{{range .N.TagRows}} · <a class="link" href="{{.Addr}}">#{{.Name}}</a>{{end}}</p>
 </main>
-{{if not .N.Big}}<script src="/static/note.js?v={{.V}}" defer></script>
+{{if and .Doc (not .N.Big)}}<script src="/static/share.js?v={{.V}}" defer></script>
 {{end}}{{template "bottom" .}}{{end}}

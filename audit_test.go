@@ -23,7 +23,7 @@ func TestBigNote(t *testing.T) {
 	}
 	if rec := l.do("GET", "/n/Inbox/Big", nil, "", c); rec.Code != 200 || !strings.Contains(rec.Body.String(), "too large to show here") {
 		t.Errorf("the big note's page: %d", rec.Code)
-	} else if strings.Contains(rec.Body.String(), `href="/edit/Inbox/Big"`) || strings.Contains(rec.Body.String(), "note.js") ||
+	} else if strings.Contains(rec.Body.String(), `href="/edit/Inbox/Big"`) || strings.Contains(rec.Body.String(), "<script") ||
 		strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self'") {
 		t.Error("the big note's page offers its editor")
 	}

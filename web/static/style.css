@@ -25,6 +25,7 @@
   --quick: .1s; /* how long a change under the pointer takes, a color, a fade or a turn: all alike */
   --note-time: 10s; /* how long a note after an action stays */
   --tile: 316px; /* a card, and the sidebar's content: everything wide is built from it */
+  --menu: 11rem; /* a menu's least width (Lists, Tags, the editor's Style, Table and palette): wider as its rows need */
   --l: max(16px, env(safe-area-inset-left));
   --r: max(16px, env(safe-area-inset-right));
   --top: max(10px, env(safe-area-inset-top)); /* above the header's row of 40px icons, 10px below it */
@@ -138,23 +139,6 @@ button { padding: 0; border: 0; background: none; color: inherit; font: inherit;
 
 .side-body > * { flex: none; } /* the folders keep their height: the sidebar scrolls, rather than squeeze them */
 
-/* The logo, at the foot of the sidebar's folders, just above Settings: the sidebar's full width, a card's, and its
-   height its own up to 150px; two gaps from the folders above, as groups stand apart, and two from Settings below
-   (its own and the foot's). Where the window is too low for all, it scrolls with the folders rather than take their
-   room. */
-.side-logo { margin-top: auto; padding: calc(2 * var(--gap)) 0 var(--gap); }
-
-.side-logo img, .logo-preview {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-height: 150px;
-  object-fit: contain;
-  object-position: left bottom;
-}
-
-.logo-preview { max-width: var(--tile); margin: 0 0 var(--gap); } /* in Settings: as wide as in the sidebar */
-
 /* The folders' name, as high as the first row of cards, --gap below the header as drawn (its letters start 5px
    into their 20px line, so its margin is that much less), and over the folders' pictures: the card's hairline and
    the rows' 8px in (9px). */
@@ -221,9 +205,6 @@ button { padding: 0; border: 0; background: none; color: inherit; font: inherit;
 .side-foot .t { font-weight: 500; }
 
 .list .n { color: var(--text2); font-size: 13px; font-variant-numeric: tabular-nums; }
-
-/* A saved search's folder, at its row's end */
-.list .where { max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .on .t { color: var(--accent-text); }
 
@@ -297,28 +278,6 @@ button { padding: 0; border: 0; background: none; color: inherit; font: inherit;
 .side-foot .art .i { width: 26px; height: 26px; }
 
 .side-foot .txt { display: grid; min-width: 0; }
-
-/* Check failing feeds, at the end of Settings' row in the sidebar's foot while a feed fails: Refresh's icon in its
-   circle (.icon), in the warning color as the count beside it (.warn), also while it turns, from the press until
-   the page comes (.spin). It shows under the pointer or the keyboard, on a touch screen always, and lies over the
-   row's end; the rest stays Settings. */
-.warn.spin:active .i { color: var(--warning); }
-
-/* Its circle ends where the folders' counts do: the list's edge (1px) and a row's padding (16px) in from the foot's. */
-.again {
-  position: absolute;
-  top: var(--gap);
-  right: calc(var(--gap) + 17px);
-  height: 48px;
-  display: flex;
-  align-items: center;
-}
-
-@media (hover: hover) {
-  .again .icon { transition-property: color, background-color, opacity, visibility; }
-  .again .icon:not(:active) { visibility: hidden; opacity: 0; }
-  .side-foot:is(:hover, :focus-within) .again .icon { visibility: visible; opacity: 1; }
-}
 
 /* The header stays on screen: the trail, the icons, and without the sidebar the folder tabs below them. */
 .bar { position: sticky; top: 0; z-index: 1; background: var(--bg); border-bottom-color: var(--head-line); }
@@ -456,12 +415,9 @@ main :is(a, button, input, select, summary) { scroll-margin-top: calc(var(--head
    search, back to the folder it searches. */
 .icon.on, .seg.on { background: var(--chosen); box-shadow: inset 0 0 0 1.5px var(--accent); color: var(--accent-text); }
 
-/* The gear while a feed is failing: in the color Settings counts them in, also on hover, so the sign stays. */
-.icon.warn, .icon.warn:hover { color: var(--warning); }
-
 /* What changes color under the pointer, or when it's switched, changes in a moment, all alike: the names, titles and
    links that turn to the accent with the pictures that dim beside them. */
-.icon, .pill, .chip, .chip::after, .seg, .keep, .brand, .t, .art, .card img, .open, .src, .link, .gname, .row .name a,
+.icon, .pill, .chip, .chip::after, .seg, .brand, .t, .art, .card img, .open, .src, .link, .gname, .row .name a,
 h1 .parent, input[type="file"]::file-selector-button {
   transition-property: color, background-color, box-shadow, filter; /* box-shadow: a chosen icon's ring */
   transition-duration: var(--quick);
@@ -473,7 +429,7 @@ h1 .parent, input[type="file"]::file-selector-button {
    is pointed at, and a folder's name on the Feeds page. The level above in the heading is a link, in the accent too.
    A tab that isn't chosen gets a gray line as well. */
 @media (hover: hover) {
-  .icon:hover, .pill:hover, .chip:not(.on):hover, .seg:hover, .keep:hover { color: var(--accent-text); } /* a tab's count: gray */
+  .icon:hover, .pill:hover, .chip:not(.on):hover, .seg:hover { color: var(--accent-text); } /* a tab's count: gray */
   .chip:not(.on):hover::after { background: color-mix(in srgb, var(--text2) 40%, transparent); }
   input[type="file"]::file-selector-button:hover { color: var(--accent-text); }
   .pill.primary:hover { color: var(--on-accent); filter: brightness(.88); }
@@ -484,25 +440,11 @@ h1 .parent, input[type="file"]::file-selector-button {
     color: var(--accent-text);
   }
   a:hover .art { filter: brightness(.85); }
-  .card:hover .open, .card:hover .open:visited, .card.read:hover .open { color: var(--accent-text); } /* read too */
-  /* A card's image dims a little; a read one's stays gray and faded, and dims as well */
-  .card:hover img { filter: brightness(.85); }
-  .card.read:hover img { filter: grayscale(1) opacity(.7) brightness(.85); }
+  .card:hover .open { color: var(--accent-text); }
+  .card:hover img { filter: brightness(.85); } /* a card's image dims a little */
 }
 
 .i { width: 22px; height: 22px; fill: currentColor; }
-
-/* A button whose answer takes a while (Refresh waits for the feeds) turns its icon from the press until the page
-   it waits for arrives, with no script: the press winds it up at once, a minute's turns, which look like none, and
-   letting go unwinds them one a second, for as long as the server may take to answer. It's in the accent while it
-   turns: under a pointer by the button's own blue there; on a touch screen, which has none, the press's color is
-   given back only when the turns are up. Not so where there is a pointer: the wait would hold its blue back too. */
-.spin .i { rotate: 0turn; transition: rotate 60s linear; }
-.spin:active .i { rotate: -60turn; color: var(--accent-text); transition: none; }
-
-@media (hover: none) {
-  .spin .i { transition: rotate 60s linear, color 0s 60s; }
-}
 
 .pill {
   display: inline-flex;
@@ -523,28 +465,7 @@ h1 .parent, input[type="file"]::file-selector-button {
 
 .find .pick { flex: 0 0 calc((100% - (var(--of) - 1) * var(--gap)) / var(--of)); }
 
-/* The bookmark at the end of the words' box, after the browser's clear button, which the box's room on the right
-   keeps clear of it: gray, the outline of one to save the search, filled in the accent once it's saved, which lets it
-   go. A saved search's own page has it too, filled. */
-.words { position: relative; display: flex; flex: 1 1 0; min-width: 0; }
-
-.words:has(.keep) input { padding-right: 44px; }
-
-.keep {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 40px;
-  border-radius: 12px; /* the box's, for its focus ring */
-  color: var(--text2);
-}
-
-.keep .i { width: 20px; height: 20px; }
-
-.keep.on { color: var(--accent-text); }
+.words { display: flex; flex: 1 1 0; min-width: 0; }
 
 /* The search bar's row heads the articles, with or without the sidebar: under the header and its line (on a phone
    under the tabs too, on a saved search's page), as wide as the articles, it stays under the header as they scroll on
@@ -589,17 +510,19 @@ h1 .parent, input[type="file"]::file-selector-button {
 
 .chip span { color: var(--text2); } /* its count: gray, also on the chosen one */
 
-/* The Saved tab's chevron: small, gray as a count, turned over while its menu is open. */
+/* The Saved and Tags tabs' chevron: small, gray as a count, turned over while its menu is open. */
 .chip .i { width: 16px; height: 16px; color: var(--text2); }
 
-/* The Saved tab while its menu is open: its name in the text's color and its line gray, as under the pointer, also
-   where it's the chosen tab, whose line is otherwise blue; the pointer's look goes, so nothing on it changes as the
-   menu takes the pointer. */
-body:has(#saved:popover-open) .chip.saved { color: var(--text); }
+/* The Saved or Tags tab while its menu is open: its name in the text's color and its line gray, as under the
+   pointer, also where it's the chosen tab, whose line is otherwise blue; the pointer's look goes, so nothing on it
+   changes as the menu takes the pointer. */
+body:has(#saved:popover-open) .chip.saved, body:has(#tagged:popover-open) .chip.tagged { color: var(--text); }
 
-body:has(#saved:popover-open) .chip.saved::after { background: color-mix(in srgb, var(--text2) 40%, transparent); }
+body:has(#saved:popover-open) .chip.saved::after, body:has(#tagged:popover-open) .chip.tagged::after {
+  background: color-mix(in srgb, var(--text2) 40%, transparent);
+}
 
-body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
+body:has(#saved:popover-open) .chip.saved .chev, body:has(#tagged:popover-open) .chip.tagged .chev { rotate: 180deg; }
 
 /* The line at a tab's foot, as wide as what's above it: in the accent under the chosen one, and gray under one that's
    pointed at (with the hover rules). */
@@ -624,14 +547,19 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
   @keyframes unsnap { to { scroll-snap-align: none; } }
 }
 
-/* The Saved tab's menu: the Saved card's rows (savedlist), as the sidebar has them, in a card of their own on the
-   sidebar's ground: the browser's popover, no script, over the page, so the tabs' row, which scrolls, doesn't clip it.
+/* The Saved tab's menu (and the Tags tab's): the Saved card's rows (savedlist), as the sidebar has them, in a card of
+   their own on the sidebar's ground: the browser's popover, no script, over the page, so the tabs' row, which
+   scrolls, doesn't clip it.
    It drops from the tab at once, as a menu does: no fade, and the page stays as it is around it (a tap beside it
-   closes it, and goes no further). A card wide at most, its right edge under the tab's, never closer to the screen's
-   edges than the page's sides (--l, --r), so a tab the row shows half of has it on the screen too; where the browser
-   can't place it by the tab (anchor positioning), in the middle of the screen. */
+   closes it, and goes no further). As wide as its rows, --menu at least, as the editor's menus; its right edge under
+   the tab's, or where that would bring it closer to the screen's left edge than the page's side (--l), its left edge
+   under the tab's (--menu-left); never closer to the right edge than --r, so a tab the row shows half of has it on
+   the screen too. A menu too wide for either (a long tag) starts at the page's left side (--menu-screen). Where the
+   browser can't place it by the tab (anchor positioning), in the middle of the screen. */
 .menu {
-  width: min(var(--tile), 100% - var(--l) - var(--r));
+  width: max-content;
+  min-width: var(--menu);
+  max-width: calc(100% - var(--l) - var(--r));
   max-height: calc(100% - 2 * var(--gap));
   margin: auto;
   padding: 0;
@@ -644,15 +572,31 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
 
 @supports (anchor-name: --a) {
   .chip.saved { anchor-name: --saved; }
+  .chip.tagged { anchor-name: --tagged; }
+  #saved { position-anchor: --saved; }
+  #tagged { position-anchor: --tagged; }
   .menu {
     inset: auto;
-    top: calc(anchor(--saved bottom) + 1px + var(--gap)); /* a gap under the header's line (1px), under the tab:
+    top: calc(anchor(bottom) + 1px + var(--gap)); /* a gap under the header's line (1px), under the tab:
                                                              level with what comes first under it, as the folder
                                                              list under its box */
-    right: clamp(var(--r), anchor(--saved right), 100% - var(--l) - min(var(--tile), 100% - var(--l) - var(--r)));
+    right: max(var(--r), anchor(right));
     bottom: var(--foot); /* as low as it may go: its own height, up to there, where its rows scroll */
     height: auto;
     max-height: fit-content;
+    margin: 0 0 0 var(--l); /* the page's side kept clear: where it isn't, --menu-left */
+    position-try-fallbacks: --menu-left, --menu-screen;
+  }
+
+  @position-try --menu-left {
+    right: auto;
+    left: max(var(--l), anchor(left));
+    margin: 0 var(--r) 0 0;
+  }
+
+  @position-try --menu-screen {
+    right: auto;
+    left: var(--l);
     margin: 0;
   }
 }
@@ -694,7 +638,6 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
   background: var(--card);
   border: 1px solid transparent; /* no edge: its ground sets it apart; the 1px kept, so nothing moves */
   border-radius: 12px;
-  scroll-margin-top: calc(var(--head) + var(--chips) + var(--gap)); /* after its heart, #c<id> */
 }
 
 .card img {
@@ -734,15 +677,13 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
 /* The source name is a link of its own, to that feed's articles, above the card's stretched link. */
 .card .src { position: relative; z-index: 1; }
 
-/* Favorites: a heart at the end of the source line, drawn by a mask, so a card's markup is a bare button. With a
-   pointer it shows while the card is hovered, and stays on a favorite; on a touch screen a favorite shows it, as a
-   sign only (a tap goes on to the article), other cards don't, and a swipe brings the heart to tap (.swipe, below).
-   Favorites itself (.favs) shows no such sign: every card there is one. It's green, Courant's own color, for what you
-   keep, also under the pointer, as the click would make it; its row in the Saved card and menu is green as well (above).
-   Before the heart, left of it, an envelope (.mail): a new email with the article's title and link. The two show
-   together, under the pointer or while either has the keyboard's focus, and the envelope turns to the accent, as a
-   link; on a card with a picture both show over the picture instead (below); on a touch screen the envelope comes with
-   the swipe's heart. */
+/* The pin at the end of a card's line under its title, drawn by a mask, so a card's markup is a bare button. With a
+   pointer it shows while the card is hovered, and stays on a pinned note; on a card with a picture over the picture
+   (below). On a touch screen it shows only with a swipe, which brings the pin to tap (.swipe, below). It's green,
+   Courant's own color, for what you keep, also under the pointer, as the click would make it.
+   Before the pin, left of it, Share (.share): the system's share sheet, to mail the note with its pictures (share.js,
+   which shows it where the browser can share files). The two show together, under the pointer or while either has
+   the keyboard's focus, and Share turns to the accent, as a link; on a touch screen it comes with the swipe's pin. */
 .card .acts {
   float: right;
   margin-left: 6px; /* from the source line's text */
@@ -759,38 +700,40 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
   height: 18px;
 }
 
-/* The heart and the envelope are drawn on a layer of their own: a mask on the button itself would hide its focus ring
+/* The pin and Share are drawn on a layer of their own: a mask on the button itself would hide its focus ring
    too. */
-.card .fav::before, .card .mail::before, .card .swipe > ::before, .card .acts::before {
+.card .fav::before, .card .share::before, .card .swipe > ::before {
   content: "";
   display: block;
   width: 100%;
   height: 100%;
   background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M16.5 3c-1.74 0-3.41.81-4.5 2.09C10.91 3.81 9.24 3 7.5 3 4.42 3 2 5.42 2 8.5c0 3.78 3.4 6.86 8.55 11.54L12 21.35l1.45-1.32C18.6 15.36 22 12.28 22 8.5 22 5.42 19.58 3 16.5 3zm-4.4 15.55l-.1.1-.1-.1C7.14 14.24 4 11.39 4 8.5 4 6.5 5.5 5 7.5 5c1.54 0 3.04.99 3.57 2.36h1.87C13.46 5.99 14.96 5 16.5 5c2 0 3.5 1.5 3.5 3.5 0 2.89-3.14 5.74-7.9 10.05z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M14 4v5c0 1.12.37 2.16 1 3H9c.65-.86 1-1.9 1-3V4h4m3-2H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3V4h1c.55 0 1-.45 1-1s-.45-1-1-1z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-.card .mail::before, .card .swipe > a::before {
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M20 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8l8 5 8-5v10zm-8-7L4 6h16l-8 5z'/%3E%3C/svg%3E");
+.card .share::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M16 5l-1.42 1.42-1.59-1.59V16h-1.98V4.83L9.42 6.42 8 5l4-4 4 4zm4 5v11c0 1.1-.9 2-2 2H6c-1.11 0-2-.9-2-2V10c0-1.11.89-2 2-2h3v2H6v11h12V10h-3V8h3c1.1 0 2 .89 2 2z'/%3E%3C/svg%3E");
 }
 
 .card .fav.on { color: var(--green); }
 
-/* Each 18px drawn, 24px to hit: a near miss would open the article. */
+.card .fav::before, .card .swipe > :not(.share)::before, .i-pin { translate: 0 1px; } /* the pin a pixel lower, wherever it's drawn: it sits high in its square */
+
+/* Each 18px drawn, 24px to hit: a near miss would open the note. */
 .card .acts > ::after { content: ""; position: absolute; inset: -3px; }
 
-.card .fav.on::before, .card .swipe > .on::before, .card .acts::before {
-  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z'/%3E%3C/svg%3E");
+.card .fav.on::before, .card .swipe > .on::before {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z'/%3E%3C/svg%3E");
 }
 
 @media (hover: hover) {
-  .card .fav, .card .mail { display: block; opacity: 0; transition: opacity var(--quick), color var(--quick); }
+  .card .fav, .card .share { display: block; opacity: 0; transition: opacity var(--quick), color var(--quick); }
   .card:is(:hover, :has(.acts :focus-visible)) .acts > *, .card .fav.on { opacity: 1; }
   .card .fav:hover { color: var(--green); }
-  .card .mail:hover { color: var(--accent-text); }
+  .card .share:hover { color: var(--accent-text); }
 
   /* A card with a picture has the two over its top right corner, in white, on a shade along its top while the card is
-     hovered (or one of them has the keyboard's focus); a favorite's heart stays there. The shade is dark in either
+     hovered (or one of them has the keyboard's focus); a pinned note's pin stays there. The shade is dark in either
      theme, so they take the dark theme's green and accent. */
   .grid:not(.rows) .card:has(img) .acts {
     position: absolute;
@@ -799,7 +742,7 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
     margin: 0;
     color: #FFFFFF;
     color-scheme: dark;
-    filter: drop-shadow(0 0 2px rgb(0 0 0 / .5)); /* a favorite's heart also on a light picture, without the shade */
+    filter: drop-shadow(0 0 2px rgb(0 0 0 / .5)); /* a pinned note's pin also on a light picture, without the shade */
   }
 
   .grid:not(.rows) .card:has(img)::before {
@@ -807,7 +750,7 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
     position: absolute;
     inset: 0 0 auto;
     height: 72px;
-    z-index: 1; /* over the picture, which a filter (dimmed, read) would otherwise lay over it; under the two */
+    z-index: 1; /* over the picture, which a filter (dimmed) would otherwise lay over it; under the two */
     background: linear-gradient(rgb(0 0 0 / .5), transparent);
     opacity: 0;
     transition: opacity var(--quick);
@@ -816,20 +759,6 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
 
   .grid:not(.rows) .card:has(img):is(:hover, :has(.acts :focus-visible))::before { opacity: 1; }
 }
-
-/* On a touch screen a favorite's heart rests on its source line as a sign alone, drawn by the row: the swipe's heart
-   is the one to tap, and for the keyboard and a screen reader the only one. */
-.card .acts::before { display: none; width: 18px; height: 18px; color: var(--green); }
-
-@media (hover: none) {
-  .card .acts { pointer-events: none; }
-  .grid:not(.favs) .acts:has(.fav.on)::before { display: block; }
-}
-
-/* An article you opened stays: its title grays at once (:visited, no script needed), and from the next load on, its
-   image is black and white and a little faded too. */
-.card .open:visited, .card.read .open { color: var(--text2); }
-.card.read img { filter: grayscale(1) opacity(.7); }
 
 /* The list (View in Settings, or the header's toggle from two cards across): the cards as rows in one card, one
    column as wide as the cards' columns, 1px of the page's ground between them (below); each its picture as a 48px
@@ -880,9 +809,9 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
   background: linear-gradient(var(--bg), var(--bg)) bottom / 100% 1px no-repeat border-box, var(--card);
 }
 
-/* On a touch screen a card, in either view, slides: a swipe to the left brings a heart into view beside it, and a tap
-   on that keeps the article, or takes a favorite out; with it the envelope, above it on a card, left of it in the
-   list. No script: the card scrolls sideways and snaps to itself or to the two, on the gray of a card without a
+/* On a touch screen a card, in either view, slides: a swipe to the left brings the pin into view beside it, and a tap
+   on that pins the note, or unpins it; with it Share (where share.js shows it), above it on a card, left of it
+   in the list. The card scrolls sideways and snaps to itself or to the two, on the gray of a card without a
    picture. A swipe past either end stays in the card, so it doesn't turn the page. */
 .card .swipe { display: none; }
 
@@ -905,25 +834,29 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
     scroll-snap-align: end;
   }
 
-  /* Each half of the card's height to tap: the heart green, as what you keep, the envelope in the accent, as a link. */
+  /* Each its share of the card's height to tap: the pin green, as what you keep, Share in the accent, as a
+     link. */
   .card .swipe > * { flex: 1; display: grid; place-items: center; }
 
   .card .swipe > button { color: var(--green); }
 
-  .card .swipe > a { color: var(--accent-text); }
+  .card .swipe > .share { color: var(--accent-text); }
 
   .card .swipe > ::before { width: 24px; height: 24px; }
 
   .card .swipe > :focus-visible { outline-offset: -2px; }
 
-  /* A row: its picture's column, the rest of the row's width for the text, and past the row's end the envelope and the
-     heart, 56px each: a swipe then takes the picture out of sight, and the start of the text. */
+  /* A row: its picture's column, the rest of the row's width for the text, and past the row's end Share and the
+     pin, 56px each (the pin alone where Share stays hidden): a swipe then takes the picture out of sight, and
+     the start of the text. */
   .rows .card {
-    grid-template-columns: 60px calc(100% - 60px) 112px;
+    grid-template-columns: 60px calc(100% - 60px) 56px;
     column-gap: 0;
     padding-right: 0;
     scroll-padding-left: 8px;
   }
+
+  .rows .card:has(.swipe > .share:not([hidden])) { grid-template-columns: 60px calc(100% - 60px) 112px; }
 
   .rows .card:not(:has(img))::before { grid-area: 1 / 1; scroll-snap-align: start; }
 
@@ -935,9 +868,6 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
 }
 
 .meta { margin: 0; color: var(--text2); font-size: 13px; }
-/* After .meta, whose gray it replaces: the images, while they're kept and under their limit. */
-.good { color: var(--green); }
-
 .sum {
   margin: 8px 0 0;
   color: var(--text2);
@@ -961,9 +891,8 @@ body:has(#saved:popover-open) .chip.saved .chev { rotate: 180deg; }
   gap: 8px;
 }
 
-/* What the Feeds page comes back to: a folder (#folder-…), a feed (#feed-N), or the OPML or the Favorites card
-   (#opml, #favorites). */
-.group, .row, .section { scroll-margin-top: calc(var(--head) + var(--gap)); }
+/* What Settings comes back to: its Claude or Security card (#claude, #security). */
+.section { scroll-margin-top: calc(var(--head) + var(--gap)); }
 
 /* A feed in its folder's card: a row under 1px of the page's ground (rather than a line, as in the List view), its
    edit pencil at the end. */
@@ -1155,39 +1084,15 @@ input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: var
 
 .stack > .pill { justify-self: start; margin-top: 4px; } /* 16px under the last field, as a label's text sits */
 
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-
 .field { display: grid; gap: 6px; }
 
 .field > :is(span, label) { color: var(--text2); font-size: 13px; }
-
-.check { display: flex; align-items: center; gap: 10px; }
 
 .inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .inline.grow { flex: 1; flex-wrap: nowrap; min-width: 14rem; }
 
-.push { max-width: 100%; margin-left: auto; } /* right in its row: OPML's file and Import, Export on the left */
-
-.below { margin-top: var(--gap); } /* a block below a row of forms: the logo's Show and Hide */
-
-.choices { margin-bottom: 12px; }
-
-.choices form { max-width: 100%; }
-
-.choices .pill {
-  display: block;
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.gap { margin: 12px 0 0; }
-
 .pill.primary { background: var(--accent); color: var(--on-accent); }
-
-.pill:disabled { color: var(--text2); cursor: default; pointer-events: none; } /* Checking…: nothing to press */
 
 .pill.danger { color: var(--warning); }
 
@@ -1242,10 +1147,9 @@ input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: var
    edge, as no card has; the chevron stays gray. */
 .group[open] > summary .gname { color: var(--accent-text); }
 
-/* Cards stand --gap (16px, as between article cards and below the header) apart: Settings' Feeds and Appearance, a
-   feed's Feed, Status and Remove, and on the feeds page the folders as one block between Add a feed and OPML. Only
-   the folders themselves keep the list's 8px, as one block. */
-.section + .section, .section + .group, .group + .section { margin-top: calc(var(--gap) - 8px); }
+/* Cards stand --gap (16px, as between note cards and below the header) apart: Settings' cards, and on Notebooks Add
+   a notebook and the notebooks under it. Only the notebooks themselves keep the list's 8px, as one block. */
+.section + .section, .section + .group { margin-top: calc(var(--gap) - 8px); }
 
 .folder {
   display: flex;
@@ -1361,7 +1265,7 @@ body:has(.sign) { padding-bottom: 0; }
 
 /* One column of cards, below 514px: what's marked .wide goes (a feed's folder in the breadcrumb, the way to Feeds on
    Settings, whose card then keeps only its title line, and Check failing feeds while feeds fail, and the header's Cards
-   or List: View is in Settings), and paired form fields stack. The trail: a feed's, its own name alone, after the app's
+   or List: View is in Settings). The trail: a feed's, its own name alone, after the app's
    icon. A page its folder tabs name shows Courant alone, in green, with its count where that fits too: the tab says
    where you are (the page's name is kept for a screen reader). Feeds and Settings show Courant before their own
    name, as "Courant › Settings", where all of it fits, else their own name alone: the trail is then a line of text
@@ -1371,6 +1275,7 @@ body:has(.sign) { padding-bottom: 0; }
    whole. */
 @container (max-width: 513.98px) {
   .wide { display: none; }
+  #view[aria-pressed="true"] { display: inline-grid; } /* M↓ while the Markdown view is on: the way back to rich text */
   h1 .title { margin-left: 0; }
   h1:not(.saved):has(> .brand) {
     display: block;
@@ -1388,7 +1293,6 @@ body:has(.sign) { padding-bottom: 0; }
   .bar:not(:has(.chips)) h1 > .sep.phone { display: inline; }
   .bar:not(:has(.chips)) h1 > .sep.phone::after { content: " "; white-space: normal; } /* the one break, .25em */
   .section > .head:has(+ .wide):not(:has(~ .inline > form)) { margin-bottom: 0; }
-  .pair { grid-template-columns: 1fr; }
   /* The folder's box as wide as the folder it shows and its chevron, half the bar at most; a browser that can't fit
      a field to its text makes it as wide as the longest folder. */
   .find .pick { flex: 0 1 auto; max-width: calc((100% - var(--gap)) / 2); }

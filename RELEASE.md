@@ -1,8 +1,20 @@
-<!-- 1.1 - Copyright (C) 2026 Stouthart. MIT License. -->
+<!-- 1.2 - Copyright (C) 2026 Stouthart. MIT License. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.2 - December 2026
+
+- **Share:** Share on a note's card, left of its pin (on a phone with the swipe, as the pin), opens the system's share sheet to mail the note: its text as plain text, with its lists, checkboxes, quotes, tables and links, and the pictures kept in Cahier attached; a picture from another site goes by its address, and one that couldn't be attached is named in the text as not attached. It shows only where the browser can share files, and keeps only the last three notes it made ready. A tap before its note is ready dims Share until it is, and the page says when a second tap is needed (Safari) or what went wrong. The lists now load one small script for it.
+- **Cards:** a title no longer grays once its note was opened, as Courant's read articles do; on a touch screen a pinned note's pin shows only with a swipe; in the List view, where the browser can't share files, the swipe brings in the pin alone, half as wide.
+- **A note's page:** Share in its header, in one capsule with Pin, as in Courant; on a phone Share is left to the card's swipe. Its trail, and the editor's, is the note's title alone, without its folder. An empty note's page runs no script.
+- **The editor:** Color and Markdown (M↓) in one capsule, as both change how the note looks, and no M↓ on a phone, where the rich editor is always the one; its bar and text, and a note's page, keep 16px inside the card, as every other card, not 24px; a note's color tints the text only, no longer a 1px ring around the bar; the text's room is the window less the bar and the Note card, so a new note shows the Note card too.
+- **Tags first:** without the sidebar Tags is a tab of its own, before Lists, its menu the tags, a tap fewer than from the Lists menu, which keeps Pinned, Todo and the Trash; in the sidebar Tags leads the Lists card, and ⌃⌥J/K go through the tags before Pinned. All menus are at least 11rem wide and grow with their rows.
+- **Fixes:** a menu too wide to sit under its tab (a long tag) stays on the screen; Share's text keeps a picture written as HTML; a numbered list that starts at another number than 1, 0 too, keeps it, on a note's page and in Share's text; on a phone a note's page no longer fetches its pictures for the header's Share, which isn't shown there; narrowing the window in the Markdown view keeps M↓, the way back.
+- **Todo:** no View (cards or list) in its header, as its task cards have no list view; Search stays.
+- **No click-to-edit:** a click on a note's words no longer opens the editor, which was too easy by accident and put the cursor off; Edit (the pencil, ⌃⌥E) opens it.
+- **Style sheet:** what only Courant uses is gone from it (a feed's logo, Refresh, saved searches, its Settings' forms), and the cards draw their pin directly.
 
 ## 1.1 - December 2026
 
