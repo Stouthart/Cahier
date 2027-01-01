@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
@@ -49,6 +50,7 @@ const (
 	untitled    = "Untitled"
 	maxAttach   = 20 << 20
 	errNotFound = vaultError("That note isn't there anymore.")
+	errTooLarge = vaultError("That note is too large to save.")
 )
 
 type vaultError string
@@ -75,6 +77,7 @@ type note struct {
 	Big     bool   // over maxNote: listed, not read
 	Pinned  bool
 	Color   string
+	Due     string   // the day it's due, YYYY-MM-DD, "" for none
 	Tags    []string // from the front matter and #tags in the text, lower case, A to Z
 	Plain   string   // the text without its marks, lower case, for search
 	Excerpt string   // the start of the text, for its card
@@ -337,7 +340,7 @@ func (v *vault) read(p string) (*note, error) {
 		return nil, err
 	}
 	n.Ver = version(b)
-	describe(n, b)
+	describe(n, b, v.exists)
 	return n, nil
 }
 
@@ -426,6 +429,7 @@ type tally struct {
 	tags   []tagRow       // every tag with its count, A to Z
 	pinned int
 	open   int // checkboxes not ticked
+	due    int // notes with a due date
 }
 
 // index is all, and its tally: both made once for every page until the index changes.
@@ -449,6 +453,9 @@ func (v *vault) index() ([]*note, *tally) {
 			}
 			if n.Pinned {
 				t.pinned++
+			}
+			if n.Due != "" {
+				t.due++
 			}
 			for _, k := range n.Tasks {
 				if !k.Done {
@@ -613,11 +620,11 @@ func (v *vault) changeWith(p, base string, fn func(string) (string, error), kept
 
 // writeChange writes a checked change and updates its undo state only after it succeeds. The caller holds write.
 func (v *vault) writeChange(p string, old, next []byte, was stamp, kept *string) error {
-	if len(next) > maxNote {
-		return vaultError("That note is too large to save.")
-	}
 	var snapshot claudeSnapshot
 	if kept != nil {
+		if len(next) > maxNote {
+			return errTooLarge
+		}
 		prev := v.claudeLeft[p]
 		if prev.version == version(old) && v.liveSnapshot(prev.trashPath) {
 			snapshot.trashPath = prev.trashPath
@@ -649,25 +656,14 @@ func (v *vault) writeChange(p string, old, next []byte, was stamp, kept *string)
 // writeFile writes b to p by way of a file beside it, so a crash leaves the old note or the new one, never half; on
 // the drive before it takes the name; then the folder is flushed too.
 func (v *vault) writeFile(p string, b []byte, was stamp) error {
-	var r [8]byte
-	rand.Read(r[:])
-	tmp := path.Join(path.Dir(p), tempPrefix+hex.EncodeToString(r[:])+tempSuffix)
-	f, err := v.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if len(b) > maxNote {
+		return errTooLarge
+	}
+	tmp, err := v.writeTemp(path.Dir(p), bytes.NewReader(b))
 	if err != nil {
 		return err
 	}
 	defer v.root.Remove(tmp) // gone already once renamed
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
 	// A write to the file by something else since p was read (was) isn't replaced: it's said as a change made elsewhere.
 	if info, err := v.root.Lstat(p); err != nil || !info.ModTime().Equal(was.mod) || info.Size() != was.size {
 		return errConflict
@@ -677,6 +673,69 @@ func (v *vault) writeFile(p string, b []byte, was stamp) error {
 	}
 	v.syncDir(path.Dir(p))
 	return nil
+}
+
+// writeTemp writes what r gives to a new hidden file in dir, on the drive too, and returns its path: it takes its name
+// once it's whole. Nothing is left of one that fails.
+func (v *vault) writeTemp(dir string, r io.Reader) (string, error) {
+	var id [8]byte
+	rand.Read(id[:])
+	tmp := path.Join(dir, tempPrefix+hex.EncodeToString(id[:])+tempSuffix)
+	f, err := v.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(f, r)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		v.root.Remove(tmp)
+		return "", err
+	}
+	return tmp, nil
+}
+
+// moveNew gives the file p the name to, if there's none of that name; else errExists, and both stay as they are. The
+// notes folder is other programs' too: one of them can take a name between a look for it and a rename onto it.
+func (v *vault) moveNew(p, to string) error {
+	from, err := v.root.Open(path.Dir(p))
+	if err != nil {
+		return err
+	}
+	defer from.Close()
+	in, err := v.root.Open(path.Dir(to))
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	err = renameNew(from, path.Base(p), in, path.Base(to))
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		return errExists
+	case errors.Is(err, errors.ErrUnsupported), errors.Is(err, fs.ErrPermission), isEINVAL(err):
+		// This drive can't, or a container doesn't allow it: a look just before is the best there is.
+		if v.exists(to) {
+			return errExists
+		}
+		return v.root.Rename(p, to)
+	}
+	return err
+}
+
+// moveFree is moveNew to a free name in dir: name, else name 2, name 3 …; it returns the path. The caller holds write.
+func (v *vault) moveFree(p, dir, name, ext string) (string, error) {
+	for try := 1; ; try++ {
+		to := v.free(dir, name, ext)
+		if err := v.moveNew(p, to); err == nil {
+			return to, nil
+		} else if !errors.Is(err, errExists) || try == 100 {
+			return "", err
+		}
+	}
 }
 
 // syncDir has a folder's names on the drive; one that can't be flushed is said, not an error.
@@ -767,7 +826,7 @@ func notePath(s string) (string, bool) {
 	return d + ".md", true
 }
 
-// free is a path for a new note or file in dir: name, else name 2, name 3 …; the caller holds write.
+// free is a path for a new note or file in dir: name, else name 2, name 3 …; moveFree takes it.
 func (v *vault) free(dir, name, ext string) string {
 	for i := 1; ; i++ {
 		n := name
@@ -796,20 +855,13 @@ func (v *vault) create(dir, title, text string) (string, error) {
 			return "", err
 		}
 	}
-	p := v.free(dir, name, ".md")
-	f, err := v.root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := v.writeTemp(cmp.Or(dir, "."), strings.NewReader(text))
 	if err != nil {
 		return "", err
 	}
-	_, err = f.WriteString(text)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
+	defer v.root.Remove(tmp)
+	p, err := v.moveFree(tmp, dir, name, ".md")
 	if err != nil {
-		v.root.Remove(p)
 		return "", err
 	}
 	v.syncDir(path.Dir(p))
@@ -836,6 +888,12 @@ func (v *vault) addFolder(dir string) {
 // relocate gives a note another title or folder, or both, and returns its new path. Its links to pictures and other
 // notes are written anew from its new folder, so they still lead where they did.
 func (v *vault) relocate(p, dir, title string) (string, error) {
+	return v.relocateWithDue(p, dir, title, nil)
+}
+
+type dueEdit struct{ was, date string }
+
+func (v *vault) relocateWithDue(p, dir, title string, due *dueEdit) (string, error) {
 	dir, ok := cleanDir(dir)
 	if !ok {
 		return "", errBadName
@@ -851,34 +909,66 @@ func (v *vault) relocate(p, dir, title string) (string, error) {
 		return "", err
 	}
 	to := path.Join(dir, name+".md")
+	text := string(b)
+	if due != nil {
+		front, _ := splitFront(text)
+		switch current := parseFront(front).due; {
+		case current == due.date:
+		case current != due.was:
+			return "", errConflict
+		default:
+			text = setFront(text, "due", due.date)
+		}
+	}
 	if to == p {
+		if text != string(b) {
+			if err := v.writeChange(p, b, []byte(text), was, nil); err != nil {
+				return "", err
+			}
+		}
 		return p, nil
 	}
+	move := v.moveNew
 	if fi, err := v.root.Lstat(to); err == nil { // the same file under a new case, where the drive ignores case, is fine
 		if pi, err := v.root.Lstat(p); err != nil || !os.SameFile(fi, pi) {
 			return "", errExists
 		}
+		move = v.root.Rename
 	} else if v.foldTaken(to, p) {
 		return "", errExists
+	}
+	// Its text as it's going to be, before anything moves: one that's too large stays where it is.
+	text = rebase(text, p, to, v.exists)
+	if len(text) > maxNote {
+		return "", errTooLarge
 	}
 	if dir != "" {
 		if err := v.root.MkdirAll(dir, 0o700); err != nil {
 			return "", err
 		}
 	}
-	if err := v.root.Rename(p, to); err != nil {
+	if err := move(p, to); err != nil {
 		return "", err
 	}
-	// Its links to files by the old folder are rewritten once it's in the new one, never before: a move that fails
-	// leaves the note as it was; one whose rewrite fails goes back.
-	if from := dirOf(p); from != dir {
-		if moved := rebase(string(b), from, dir, v.exists); moved != string(b) {
-			if err := v.writeFile(to, []byte(moved), was); err != nil {
-				if err := v.root.Rename(to, p); err != nil {
-					log.Print(err)
-				}
+	if text != string(b) {
+		if err := v.writeFile(to, []byte(text), was); err != nil {
+			back := move(to, p)
+			if back == nil {
 				return "", err
 			}
+			// It can't go back: something else has its old name by now. Both stay, and both are in the lists.
+			log.Printf("moving %q to %q: %v; and back: %v", p, to, err, back)
+			v.forget(p)
+			v.refresh(p)
+			if dir != "" {
+				v.addFolder(dir)
+			}
+			v.refresh(to)
+			if errors.Is(back, errExists) {
+				return "", vaultError("Something else wrote a note under the old name during the move. Both are kept: yours is “" +
+					keyOf(to) + "” now, its links and due date not updated.")
+			}
+			return "", err
 		}
 	}
 	v.syncDir(path.Dir(to))
@@ -906,14 +996,14 @@ func (v *vault) toTrash(p string) (string, error) {
 	if err := v.root.MkdirAll(in, 0o700); err != nil {
 		return "", err
 	}
-	to := v.free(in, titleOf(p), ".md") // one of that name in the trash already stays its 30 days too
 	// Its time in the trash starts now, set before it gets there: the trash's look (readTrash, without the write lock)
 	// never sees it there with its old time, as a note gone 30 days to let go of.
 	now := v.now()
 	if err := v.root.Chtimes(p, now, now); err != nil {
 		return "", err
 	}
-	if err := v.root.Rename(p, to); err != nil {
+	to, err := v.moveFree(p, in, titleOf(p), ".md") // one of that name in the trash already stays its 30 days too
+	if err != nil {
 		v.root.Chtimes(p, info.ModTime(), info.ModTime()) // still where it was, as it was
 		return "", err
 	}
@@ -954,30 +1044,17 @@ func (v *vault) keepCopy(p string, b []byte) (string, error) {
 		_, n := utf8.DecodeLastRuneInString(t)
 		t = t[:len(t)-n]
 	}
-	to := v.free(in, t+keptSuffix, ".md")
-	var r [8]byte
-	rand.Read(r[:])
-	tmp := path.Join(in, tempPrefix+hex.EncodeToString(r[:])+tempSuffix)
-	f, err := v.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	tmp, err := v.writeTemp(in, bytes.NewReader(b))
 	if err != nil {
 		return "", err
 	}
 	defer v.root.Remove(tmp)
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
 	now := v.now()
-	if err == nil {
-		err = v.root.Chtimes(tmp, now, now)
-	}
-	if err != nil {
+	if err := v.root.Chtimes(tmp, now, now); err != nil {
 		return "", err
 	}
-	if err := v.root.Rename(tmp, to); err != nil {
+	to, err := v.moveFree(tmp, in, t+keptSuffix, ".md")
+	if err != nil {
 		return "", err
 	}
 	v.syncDir(in)
@@ -998,8 +1075,8 @@ func (v *vault) restore(p string) (string, error) {
 			return "", err
 		}
 	}
-	to := v.free(dir, titleOf(p), ".md")
-	if err := v.root.Rename(from, to); err != nil {
+	to, err := v.moveFree(from, dir, titleOf(p), ".md")
+	if err != nil {
 		return "", err
 	}
 	now := v.now() // edited now, as far as the lists go: it comes back at the top
@@ -1246,6 +1323,8 @@ func (v *vault) removeDir(dir string) error {
 	for i, base := 2, entry; ; i++ {
 		if _, err := v.root.Lstat(entry); errors.Is(err, fs.ErrNotExist) {
 			break
+		} else if err != nil {
+			return err
 		}
 		entry = base + "-" + strconv.Itoa(i)
 	}
@@ -1271,37 +1350,36 @@ func (v *vault) attach(notePath, name string, r io.Reader) (string, error) {
 		name = "file"
 	}
 	ext := path.Ext(name)
+	if strings.EqualFold(ext, ".md") {
+		return "", vaultError("Not added: Markdown files are notes. Put the file in a notebook instead.")
+	}
 	base := strings.TrimSuffix(name, ext)
 	dir := path.Join(dirOf(notePath), attachDir)
-	// Its name is taken under write (the file made, so no other takes it); what comes in after that, up to 20 MB
-	// over a phone's link, doesn't keep the saves waiting.
+	// What comes in, up to 20 MB over a phone's link, doesn't keep the saves waiting: it takes its name once it's all here.
 	v.write.Lock()
-	if _, err := v.root.Lstat(notePath); err != nil {
-		v.write.Unlock()
-		return "", errNotFound
+	_, err := v.root.Lstat(notePath)
+	if err != nil {
+		err = errNotFound
+	} else {
+		err = v.root.MkdirAll(dir, 0o700)
 	}
-	if err := v.root.MkdirAll(dir, 0o700); err != nil {
-		v.write.Unlock()
-		return "", err
-	}
-	p := v.free(dir, cmp.Or(base, "file"), ext)
-	f, err := v.root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	v.write.Unlock()
 	if err != nil {
 		return "", err
 	}
-	n, err := io.Copy(f, io.LimitReader(r, maxAttach+1))
-	if err == nil && n > maxAttach {
-		err = vaultError(fmt.Sprintf("Not added: that file is too large (over %d MB).", maxAttach>>20))
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
+	in := &io.LimitedReader{R: r, N: maxAttach + 1}
+	tmp, err := v.writeTemp(dir, in)
 	if err != nil {
-		v.root.Remove(p)
+		return "", err
+	}
+	defer v.root.Remove(tmp)
+	if in.N == 0 {
+		return "", vaultError(fmt.Sprintf("Not added: that file is too large (over %d MB).", maxAttach>>20))
+	}
+	v.write.Lock()
+	p, err := v.moveFree(tmp, dir, cmp.Or(base, "file"), ext)
+	v.write.Unlock()
+	if err != nil {
 		return "", err
 	}
 	v.syncDir(dir)

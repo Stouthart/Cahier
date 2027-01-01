@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"html/template"
 	"net/url"
 	"path"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -23,6 +25,7 @@ import (
 	"github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+	xhtml "golang.org/x/net/html"
 )
 
 // A note as a page: CommonMark with GitHub's tables, strikethrough, task lists and bare links, and footnotes, by
@@ -30,8 +33,14 @@ import (
 // checkboxes' own). Each checkbox is a button of the page's tick form: a tap ticks it in the file, no script. Links to
 // pictures and other notes are written from the note's own folder, so they work here as they do in any editor.
 
-// mdDir is the folder of the note being read, for its relative links (linkFixer).
-var mdDir = parser.NewContextKey()
+// mdFrom is where the note being read is, for its relative links (linkFixer).
+var mdFrom = parser.NewContextKey()
+
+// from is a note's folder, and what's there in the vault.
+type from struct {
+	dir    string
+	exists func(string) bool
+}
 
 var md = goldmark.New(
 	goldmark.WithExtensions(
@@ -44,28 +53,29 @@ var md = goldmark.New(
 		renderer.WithNodeRenderers(util.Prioritized(tickRenderer{}, 100))),
 )
 
-// parse reads a note's body (its front matter split off), in the folder dir.
-func parse(body []byte, dir string) ast.Node {
+// parse reads a note's body (its front matter split off), in the folder dir of a vault with what exists.
+func parse(body []byte, dir string, exists func(string) bool) ast.Node {
 	pc := parser.NewContext()
-	pc.Set(mdDir, dir)
+	pc.Set(mdFrom, from{dir, exists})
 	return md.Parser().Parse(text.NewReader(body), parser.WithContext(pc))
 }
 
 // render is a note's body as the page shows it, cleaned.
-func render(body []byte, dir string) template.HTML {
+func render(body []byte, dir string, exists func(string) bool) template.HTML {
 	var buf bytes.Buffer
-	if err := md.Renderer().Render(&buf, body, parse(body, dir)); err != nil {
+	if err := md.Renderer().Render(&buf, body, parse(body, dir, exists)); err != nil {
 		return template.HTML(template.HTMLEscapeString(string(body)))
 	}
 	return template.HTML(policy.SanitizeBytes(buf.Bytes()))
 }
 
 // linkFixer writes a link's or picture's relative address from the note's folder: a picture or file to /file/, a
-// note (.md) to its page; and numbers the checkboxes, for their buttons and tick.
+// note (.md) to its page, where the folder is given (rebaseForm wants them as written); and numbers the checkboxes,
+// for their buttons and tick.
 type linkFixer struct{}
 
 func (linkFixer) Transform(doc *ast.Document, _ text.Reader, pc parser.Context) {
-	dir, _ := pc.Get(mdDir).(string)
+	at, ok := pc.Get(mdFrom).(from)
 	n := 0
 	ast.Walk(doc, func(nd ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -73,9 +83,13 @@ func (linkFixer) Transform(doc *ast.Document, _ text.Reader, pc parser.Context) 
 		}
 		switch x := nd.(type) {
 		case *ast.Image:
-			x.Destination = []byte(address(dir, string(x.Destination), true))
+			if ok {
+				x.Destination = []byte(address(at.dir, string(x.Destination), at.exists))
+			}
 		case *ast.Link:
-			x.Destination = []byte(address(dir, string(x.Destination), false))
+			if ok {
+				x.Destination = []byte(address(at.dir, string(x.Destination), at.exists))
+			}
 		case *extast.TaskCheckBox:
 			x.SetAttributeString("n", strconv.Itoa(n))
 			n++
@@ -89,32 +103,61 @@ func relative(dest string) bool {
 	if dest == "" || strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "#") || strings.HasPrefix(dest, `\`) {
 		return false
 	}
-	u, err := url.Parse(dest)
+	u, err := url.Parse(strings.ReplaceAll(dest, "%", "%25")) // a name may hold a % of its own: 100%.png
 	return err == nil && u.Scheme == "" && u.Host == ""
 }
 
-// address is what a relative link from a note in dir leads to here; any other address as it is. One that leads out
-// of the vault leads nowhere.
-func address(dir, dest string, image bool) string {
+// target is what a relative Markdown address in a note in dir leads to: the path in the vault, and the query and the
+// fragment behind it; found is whether it's there. The page, a move (rebaseDest) and Claude all ask it here, so they
+// agree. A query starts at a ?, but a name can have one too (Why?.md): the longest name that's there counts, and where
+// none is, the one before the first ?. full is "" for an address that leads out of the vault, or names nothing.
+func target(dir, dest string, exists func(string) bool) (full, rest string, found bool) {
+	name, rest := cutAt(dest, "#")
+	for {
+		full = path.Join(dir, unescapePath(name))
+		if name == "" || full == "." || full == ".." || strings.HasPrefix(full, "../") {
+			full = ""
+		}
+		// What's behind a ? is a name only as it's written: a path in a query (?ref=x/../other.png) leads nowhere.
+		_, behind := cutAt(name, "?")
+		behind = unescapePath(behind)
+		if full != "" && (behind == "" || path.Clean(behind) == behind) && exists(full) {
+			return full, rest, true
+		}
+		i := strings.LastIndex(name, "?")
+		if i < 0 {
+			return full, rest, false
+		}
+		name, rest = name[:i], name[i:]+rest
+	}
+}
+
+// address is what a relative link or picture from a note in dir leads to here: a note's page, or a file; any other
+// address as it is. One that leads out of the vault leads nowhere.
+func address(dir, dest string, exists func(string) bool) string {
 	if !relative(dest) {
 		return dest
 	}
-	p, frag, _ := strings.Cut(dest, "#")
-	if q, err := url.PathUnescape(p); err == nil {
-		p = q
-	}
-	full := path.Join(dir, p)
-	if full == ".." || strings.HasPrefix(full, "../") || full == "." {
+	full, rest, _ := target(dir, plainDest(dest), exists)
+	switch {
+	case full == "":
 		return "#"
+	case strings.EqualFold(path.Ext(full), ".md"):
+		return noteAddr(full) + rest
 	}
-	if frag != "" {
-		frag = "#" + frag
-	}
-	if !image && strings.EqualFold(path.Ext(full), ".md") {
-		return "/n/" + escapePath(strings.TrimSuffix(full, path.Ext(full))) + frag
-	}
-	return "/file/" + escapePath(full) + frag
+	return "/file/" + escapePath(full) + rest
 }
+
+// unescapePath is the path an address names. A % that escapes nothing is the name's own: 100%%20done.png is
+// 100% done.png.
+func unescapePath(p string) string {
+	return escaped.ReplaceAllStringFunc(p, func(e string) string {
+		b, _ := strconv.ParseUint(e[1:], 16, 8)
+		return string([]byte{byte(b)})
+	})
+}
+
+var escaped = regexp.MustCompile("%[0-9A-Fa-f]{2}")
 
 // escapePath escapes each name of a path for an address, the slashes kept.
 func escapePath(p string) string {
@@ -167,8 +210,8 @@ var policy = func() *bluemonday.Policy {
 	return p
 }()
 
-// The front matter: a block at the top between --- lines, as many editors keep it, of which Cahier reads three keys:
-// pinned: true, color: <name>, tags: [a, b] (or a, b, or a list). Other lines are kept as they are.
+// The front matter: a block at the top between --- lines, as many editors keep it, of which Cahier reads four keys:
+// pinned: true, color: <name>, due: 2027-01-15, tags: [a, b] (or a, b, or a list). Other lines are kept as they are.
 
 // splitFront is the front matter block, its --- lines and line breaks with it, and the body after it.
 func splitFront(s string) (front, body string) {
@@ -203,6 +246,7 @@ func splitFront(s string) (front, body string) {
 type frontMatter struct {
 	pinned bool
 	color  string
+	due    string // YYYY-MM-DD, "" for none
 	tags   []string
 }
 
@@ -237,6 +281,8 @@ func parseFront(front string) frontMatter {
 			if slices.Contains(colors, strings.ToLower(v)) {
 				f.color = strings.ToLower(v)
 			}
+		case "due":
+			f.due = dueDate(strings.Trim(v, `"'`))
 		case "tags":
 			if v == "" { // a list under it
 				for i+1 < len(ls) && strings.HasPrefix(strings.TrimSpace(ls[i+1]), "- ") {
@@ -256,6 +302,19 @@ func parseFront(front string) frontMatter {
 	}
 	f.tags = slices.DeleteFunc(f.tags, func(t string) bool { return t == "" })
 	return f
+}
+
+// dueDate is the date in a due: value, YYYY-MM-DD, without the time another editor may keep behind it; "" for anything
+// that isn't one.
+func dueDate(v string) string {
+	d := v
+	if len(v) > 10 && (v[10] == 'T' || v[10] == ' ') {
+		d = v[:10]
+	}
+	if _, err := time.Parse(time.DateOnly, d); err != nil {
+		return ""
+	}
+	return d
 }
 
 // setFront sets one key of a note's front matter, or with value "" takes it out; a front matter left empty goes.
@@ -336,13 +395,13 @@ func hashTags(s string, tags []string) []string {
 
 // describe fills in what the index keeps of a note from its text: its front matter's keys, its plain text, excerpt,
 // first picture, tags and checkboxes.
-func describe(n *note, b []byte) {
+func describe(n *note, b []byte, exists func(string) bool) {
 	front, body := splitFront(string(b))
 	f := parseFront(front)
-	n.Pinned, n.Color = f.pinned, f.color
+	n.Pinned, n.Color, n.Due = f.pinned, f.color, f.due
 	src := []byte(body)
 	n.BodyVer = version(src)
-	doc := parse(src, n.Dir)
+	doc := parse(src, n.Dir, exists)
 	// plain: everything, for search; shown: the excerpt, with inline code; prose: where tags are found, no code at all.
 	var plain, shown, prose strings.Builder
 	tags := slices.Clone(f.tags)
@@ -467,7 +526,7 @@ func excerpt(s string, max int) string {
 func tick(s string, n int) (string, bool) {
 	front, body := splitFront(s)
 	src := []byte(body)
-	doc := parse(src, "")
+	doc := md.Parser().Parse(text.NewReader(src))
 	at := -1
 	i := 0
 	ast.Walk(doc, func(nd ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -499,50 +558,231 @@ func tick(s string, n int) (string, bool) {
 	return front + string(src), true
 }
 
-// linkDest finds the addresses of a note's links and pictures in its text, to write them anew when it moves: the
-// (address) after ] , or an img's src.
-var linkDest = regexp.MustCompile(`\]\(\s*(<[^>\n]+>|[^)\s]+)|<img\s[^>]*?src="([^"]+)"`)
+// Where an address may start in a note's text: after a link's or picture's ]( , after a reference's ]: , and after the
+// src= or href= of a tag in HTML.
+var (
+	linkStart = regexp.MustCompile(`\]\(`)
+	refStart  = regexp.MustCompile(`\]:`)
+	attrStart = regexp.MustCompile(`(?i)[\s"'/](?:src|href)\s*=\s*`)
+)
 
-// rebase writes a note's relative links, which lead to something in the vault (exists), from folder from to folder
-// to, so they lead where they did once it's moved. Others stay as they are.
-func rebase(s, from, to string, exists func(string) bool) string {
-	return linkDest.ReplaceAllStringFunc(s, func(m string) string {
-		sub := linkDest.FindStringSubmatchIndex(m)
-		lo, hi := sub[2], sub[3]
-		if lo < 0 {
-			lo, hi = sub[4], sub[5]
+const maxAddress = 4096 // longer than any path
+
+// span is an address in a note's text: s[lo:hi], with a Markdown one's < and >, without an HTML one's quotes.
+type span struct{ lo, hi int }
+
+// addresses are the places in s where an address may stand after start. Not each is a link: see rebaseForm.
+func addresses(s string, start *regexp.Regexp) []span {
+	end := linkEnd
+	if start == attrStart {
+		end = attrEnd
+	}
+	var out []span
+	for _, m := range start.FindAllStringIndex(s, -1) {
+		if a := end(s, m[1]); a.lo < a.hi && a.hi-a.lo <= maxAddress {
+			out = append(out, a)
 		}
-		dest := m[lo:hi]
-		angle := strings.HasPrefix(dest, "<")
-		raw := strings.TrimSuffix(strings.TrimPrefix(dest, "<"), ">")
-		if !relative(raw) {
-			return m
+	}
+	return out
+}
+
+// linkEnd reads an address as Markdown does: between < and >, or up to a space or the ) that closes the link, with the
+// pairs of parentheses in it. It may stand on the next line, after a quote's > .
+func linkEnd(s string, at int) span {
+	for line := false; at < len(s) && (strings.IndexByte(" \t\r\n", s[at]) >= 0 || line && s[at] == '>'); at++ {
+		line = line || s[at] == '\n'
+	}
+	most := min(len(s), at+maxAddress)
+	if at < most && s[at] == '<' {
+		for i := at + 1; i < most && s[i] != '\n'; i++ {
+			if s[i] == '>' {
+				return span{at, i + 1}
+			} else if s[i] == '\\' && i+1 < len(s) && util.IsPunct(s[i+1]) {
+				i++
+			}
 		}
-		p, frag, _ := strings.Cut(raw, "#")
-		plain := p
-		if q, err := url.PathUnescape(p); err == nil {
-			plain = q
+		return span{}
+	}
+	open, i := 0, at
+	for ; i < most && !util.IsSpace(s[i]); i++ {
+		switch {
+		case s[i] == '\\' && i+1 < len(s) && util.IsPunct(s[i+1]):
+			i++
+		case s[i] == '(':
+			open++
+		case s[i] == ')':
+			if open--; open < 0 {
+				return span{at, i}
+			}
 		}
-		full := path.Join(from, plain)
-		if strings.HasPrefix(full, "../") || !exists(full) {
-			return m
+	}
+	return span{at, min(i, len(s))}
+}
+
+// attrEnd reads an HTML attribute's value as a browser does: between quotes of either kind, or up to a space or the
+// tag's end.
+func attrEnd(s string, at int) span {
+	rest := s[at:min(len(s), at+maxAddress)]
+	if rest != "" && (rest[0] == '"' || rest[0] == '\'') {
+		if n := strings.IndexByte(rest[1:], rest[0]); n >= 0 {
+			return span{at + 1, at + 1 + n}
 		}
-		rel, err := filepath.Rel(cmpDir(to), full)
-		if err != nil {
-			return m
+		return span{}
+	}
+	if n := strings.IndexAny(rest, " \t\r\n>"); n >= 0 {
+		rest = rest[:n]
+	}
+	return span{at, at + len(rest)}
+}
+
+// plainDest is a Markdown address without its marks: \( is ( and &amp; is &.
+func plainDest(dest string) string {
+	return string(util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations([]byte(dest)))))
+}
+
+// rebase writes the relative links of a note moved or renamed from was to is, both its paths, so they lead where they
+// did: to something in the vault (exists), or to the note itself. Others stay as they are, and so does what only looks
+// like a link.
+func rebase(s, was, is string, exists func(string) bool) string {
+	_, body := splitFront(s)
+	front := s[:len(s)-len(body)] // any byte order mark too
+	for _, start := range []*regexp.Regexp{linkStart, refStart, attrStart} {
+		body = rebaseForm(body, start, was, is, exists)
+	}
+	return front + body
+}
+
+// rebaseForm is rebase for the addresses after start. Which of them are links, and which are in code, a comment or
+// escaped, the page tells: it's made with a mark behind each one, which changes nothing else in how the text reads,
+// and one that comes back as a whole address with its mark, of a Markdown link or in a tag, is a link's.
+func rebaseForm(s string, start *regexp.Regexp, was, is string, exists func(string) bool) string {
+	var at []span
+	var dests []string         // as the note writes them now
+	marked := map[string]int{} // an address as the page would have it, mark and all
+	word := "#" + rand.Text() + "x"
+	var b strings.Builder
+	done := 0
+	for _, a := range addresses(s, start) {
+		if a.lo < done {
+			continue
 		}
-		rel = filepath.ToSlash(rel)
-		if !angle {
-			rel = strings.ReplaceAll(rel, " ", "%20")
+		if s[a.lo] == '<' && start != attrStart { // what's between < and > alone; they stay
+			a = span{a.lo + 1, a.hi - 1}
 		}
-		if frag != "" {
-			rel += "#" + frag
+		raw, mark := s[a.lo:a.hi], word+strconv.Itoa(len(at))+"x"
+		dest, seen := plainDest(raw), raw+mark
+		if start == attrStart {
+			dest = xhtml.UnescapeString(raw)
+			seen = dest + mark
 		}
-		if angle {
-			rel = "<" + rel + ">"
+		if dest = rebaseDest(dest, was, is, start == attrStart, exists); dest == "" {
+			continue
 		}
-		return m[:lo] + rel + m[hi:]
-	})
+		marked[seen] = len(at)
+		at, dests = append(at, a), append(dests, dest)
+		b.WriteString(s[done:a.hi] + mark)
+		done = a.hi
+	}
+	if len(at) == 0 {
+		return s
+	}
+	b.WriteString(s[done:])
+	src := []byte(b.String())
+	isLink := make([]bool, len(at))
+	see := func(dest string) {
+		if i, ok := marked[dest]; ok {
+			isLink[i] = true
+		}
+	}
+	pc := parser.NewContext()
+	doc := md.Parser().Parse(text.NewReader(src), parser.WithContext(pc))
+	if start == attrStart {
+		var page bytes.Buffer
+		if err := md.Renderer().Render(&page, src, doc); err != nil {
+			return s
+		}
+		for z := xhtml.NewTokenizer(&page); z.Next() != xhtml.ErrorToken; {
+			for _, a := range z.Token().Attr {
+				if a.Key == "src" || a.Key == "href" {
+					see(a.Val)
+				}
+			}
+		}
+	} else {
+		ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+			if x, ok := n.(*ast.Link); ok && entering {
+				see(string(x.Destination))
+			} else if x, ok := n.(*ast.Image); ok && entering {
+				see(string(x.Destination))
+			}
+			return ast.WalkContinue, nil
+		})
+		for _, r := range pc.References() { // one no link uses yet too
+			see(string(r.Destination()))
+		}
+	}
+	b.Reset()
+	done = 0
+	for i, a := range at {
+		if isLink[i] {
+			b.WriteString(s[done:a.lo] + dests[i])
+			done = a.hi
+		}
+	}
+	return b.String() + s[done:]
+}
+
+// rebaseDest is an address in a note that was at was, as the note writes it now that it is at is; "" for one that
+// stays.
+func rebaseDest(dest, was, is string, inHTML bool, exists func(string) bool) string {
+	there := func(p string) bool { return p == was || exists(p) } // the note itself is at is by now
+	if inHTML {
+		dest = strings.TrimSpace(dest)
+	}
+	if !relative(dest) {
+		return ""
+	}
+	var full, rest, ext string
+	if inHTML { // as a browser reads it and show opens it: a ? starts the query, and a note is there without its .md too
+		name, frag := cutAt(dest, "#")
+		name, query := cutAt(name, "?")
+		name, err := url.PathUnescape(strings.ReplaceAll(name, `\`, "/"))
+		if err != nil || name == "" {
+			return ""
+		}
+		full, rest = path.Join(dirOf(was), name), query+frag
+		if !strings.HasSuffix(name, "/") && there(full+".md") {
+			full, ext = full+".md", ".md"
+		} else if !there(full) {
+			return ""
+		}
+	} else {
+		found := false
+		if full, rest, found = target(dirOf(was), dest, there); !found {
+			return ""
+		}
+	}
+	switch {
+	case full == was:
+		full = is
+	case dirOf(was) == dirOf(is): // renamed where it is: its other links lead where they did
+		return ""
+	}
+	rel, err := filepath.Rel(cmpDir(dirOf(is)), strings.TrimSuffix(full, ext))
+	if err != nil {
+		return ""
+	}
+	// Written so that it reads the same in Markdown and in HTML, with quotes or without.
+	return strings.NewReplacer("&", "%26", "=", "%3D").Replace(escapePath(filepath.ToSlash(rel))) +
+		strings.NewReplacer(" ", "%20", "(", "%28", ")", "%29", "<", "%3C", ">", "%3E", `"`, "%22", "'", "%27", "&", "&amp;", `\`, "%5C").Replace(rest)
+}
+
+// cutAt splits s before the first at.
+func cutAt(s, at string) (string, string) {
+	if i := strings.Index(s, at); i >= 0 {
+		return s[:i], s[i:]
+	}
+	return s, ""
 }
 
 func cmpDir(d string) string {

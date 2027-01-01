@@ -9,7 +9,8 @@
    M↓, as both change how the note looks (M↓ not on a phone, .wide: there the rich editor alone); the red bin, last,
    moves it to the Trash. In a table the bar's Table is lit and opens a menu of its own: rows and columns, added or
    deleted. Both menus are drawn as the Style box's list.
-   Below it, as a feed's page in Courant: the note's title and notebook. */}}
+   Above it in one row (#about): the note's title, its notebook and the day it's due; where that row has no room (a
+   phone), they're a card below the text, as a feed's page in Courant. */}}
 {{define "edit"}}{{template "top" .}}
 <header class="bar"><div class="in">
 <div class="lead">{{template "home"}}<a class="icon desk" href="{{.Back}}" title="Done · ⌃⌥E" aria-label="Done">{{template "i-back"}}</a><h1>{{template "trail" .}}<span class="title">{{.Title}}</span><span class="count" id="state" aria-hidden="true"></span></h1><span class="said" id="said" role="status"></span></div>
@@ -21,33 +22,37 @@
 {{end}}<input type="hidden" name="note" value="{{.N.Key}}"></form></div>
 <main class="cards" id="main" tabindex="-1">
 {{template "notes" .}}<p class="note err" id="problem" role="alert" hidden></p>
+<section class="section" id="about">
+<h2>Note</h2>
+<form class="stack" method="post" action="/move"><input type="hidden" name="note" value="{{.N.Key}}">
+<input type="hidden" name="wasDue" value="{{.N.Due}}">
+<label class="field"><span>Title</span><input type="text" name="title" value="{{.N.Title}}" maxlength="120" required></label>
+<div class="fields"><div class="field"><label for="folder">Notebook</label><span class="pick"><select id="folder" name="folder">
+{{range .Folders}}<option value="{{.Dir}}"{{if .On}} selected{{end}}>{{.Label}}</option>
+{{end}}</select>{{template "i-expand"}}</span></div>
+<label class="field"><span>Due</span><input type="date" name="due" value="{{.N.Due}}"></label></div>
+<button class="pill">Save</button>
+</form>
+</section>
 <form class="section editor{{with .N.Color}} c-{{.}}{{end}}" id="editor" method="post" action="{{.Path}}" data-attach="{{.N.AttachAddr}}" data-base="{{.N.FileBase}}">
 <div class="tools" id="tools" hidden>
 <div class="strip" role="group" aria-label="Formatting">
+<div class="capsule fmt"><button type="button" class="icon" data-do="undo" title="Undo · ⌘Z" aria-label="Undo">{{template "i-undo"}}</button><button type="button" class="icon" data-do="redo" title="Redo · ⇧⌘Z" aria-label="Redo">{{template "i-redo"}}</button></div>
 <span class="pick kind"><select id="kind" aria-label="Style"><option value="p">Text</option><option value="1">Heading 1</option><option value="2">Heading 2</option><option value="3">Heading 3</option><option value="code">Code block</option></select>{{template "i-expand"}}</span>
 <div class="capsule fmt"><button type="button" class="icon" data-do="strong" aria-pressed="false" title="Bold · ⌘B" aria-label="Bold">{{template "i-bold"}}</button><button type="button" class="icon" data-do="em" aria-pressed="false" title="Italic · ⌘I" aria-label="Italic">{{template "i-italic"}}</button><button type="button" class="icon" data-do="strike" aria-pressed="false" title="Strikethrough · ⇧⌘X" aria-label="Strikethrough">{{template "i-strike"}}</button><button type="button" class="icon" data-do="code" aria-pressed="false" title="Code · ⌘E" aria-label="Code">{{template "i-code"}}</button><button type="button" class="icon" data-do="link" aria-pressed="false" title="Link · ⌘K" aria-label="Link">{{template "i-link"}}</button></div>
 <div class="capsule fmt"><button type="button" class="icon" data-do="bullet" aria-pressed="false" title="Bulleted list · ⇧⌘8" aria-label="Bulleted list">{{template "i-bullets"}}</button><button type="button" class="icon" data-do="ordered" aria-pressed="false" title="Numbered list · ⇧⌘7" aria-label="Numbered list">{{template "i-numbers"}}</button><button type="button" class="icon" data-do="task" aria-pressed="false" title="Checklist · ⇧⌘9" aria-label="Checklist">{{template "i-checklist"}}</button></div>
-<div class="capsule fmt"><button type="button" class="icon" data-do="quote" aria-pressed="false" title="Quote" aria-label="Quote">{{template "i-quote"}}</button><button type="button" class="icon" data-do="table" title="Table" aria-label="Table">{{template "i-table"}}</button><button type="button" class="icon" data-do="picture" title="Picture" aria-label="Picture">{{template "i-picture"}}</button></div>
+<div class="capsule fmt"><button type="button" class="icon" data-do="quote" aria-pressed="false" title="Quote" aria-label="Quote">{{template "i-quote"}}</button><button type="button" class="icon" data-do="table" title="Table" aria-label="Table">{{template "i-table"}}</button><button type="button" class="icon" data-do="picture" title="Picture" aria-label="Picture">{{template "i-picture"}}</button><button type="button" class="icon" data-do="file" title="Attach a file, such as a PDF" aria-label="Attach a file">{{template "i-attach"}}</button></div>
 </div>
 <div class="strip linker" id="linker" hidden><input type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-label="Link address" placeholder="https://… or a note: Other note.md"><button type="button" class="pill primary" data-do="apply">Link</button><button type="button" class="pill" data-do="unlink">Remove link</button><button type="button" class="pill" data-do="cancel">Cancel</button></div>
 </div>
 <div class="drop" id="table-menu" popover><button type="button" data-table="row-before">Row above</button><button type="button" data-table="row-after">Row below</button><button type="button" data-table="col-before">Column left</button><button type="button" data-table="col-after">Column right</button><button type="button" class="warn" data-table="row-delete">Delete row</button><button type="button" class="warn" data-table="col-delete">Delete column</button><button type="button" class="warn" data-table="table-delete">Delete table</button></div>
 <input type="file" id="picture" accept="image/*" multiple hidden>
+<input type="file" id="file" multiple hidden>
 <input type="hidden" name="ver" value="{{.Ver}}">
 <textarea name="text" aria-label="Text" spellcheck="true"{{if not .Text}} autofocus{{end}}>
 {{.Text}}</textarea>
 <div class="inline save"><button class="pill primary">Save</button></div>
 </form>
-<section class="section" id="about">
-<h2>Note</h2>
-<form class="stack" method="post" action="/move"><input type="hidden" name="note" value="{{.N.Key}}">
-<label class="field"><span>Title</span><input type="text" name="title" value="{{.N.Title}}" maxlength="120" required></label>
-<div class="field"><label for="folder">Notebook</label><span class="pick"><select id="folder" name="folder">
-{{range .Folders}}<option value="{{.Dir}}"{{if .On}} selected{{end}}>{{.Label}}</option>
-{{end}}</select>{{template "i-expand"}}</span></div>
-<button class="pill">Save</button>
-</form>
-</section>
 </main>
 <script src="/static/editor.js?v={{.V}}" data-markdown="/static/markdown.js?v={{.V}}" data-nonce="{{.Nonce}}" defer></script>
 {{template "bottom" .}}{{end}}

@@ -21,7 +21,7 @@ import (
 )
 
 // appVersion is Cahier's version, shown in Settings.
-const appVersion = "1.2"
+const appVersion = "1.3"
 
 func main() {
 	if runCommand(os.Args[1:]) { // cahier passwd

@@ -18,6 +18,14 @@
 </form>
 </section>
 <section class="section">
+<h2 id="sort-by">Sort</h2>
+<p class="meta">Notes by the date you last edited them, or by title, A to Z. Applies to this browser only.</p>
+<form class="segs" method="post" action="/settings/sort" aria-labelledby="sort-by"><input type="hidden" name="back" value="{{.Here}}">
+<button class="seg{{if not .ByTitle}} on{{end}}" name="sort" value="date" aria-pressed="{{not .ByTitle}}">Date</button>
+<button class="seg{{if .ByTitle}} on{{end}}" name="sort" value="title" aria-pressed="{{.ByTitle}}">Title</button>
+</form>
+</section>
+<section class="section">
 <h2 id="appearance">Appearance</h2>
 <p class="meta">Light or Dark, or System to follow your device. Applies to this browser only.</p>
 <form class="segs" method="post" action="/settings/theme" aria-labelledby="appearance"><input type="hidden" name="back" value="{{.Here}}">
@@ -60,7 +68,7 @@
 <dt>⌃⌥H</dt><dd>Go home (All)</dd>
 <dt>⌃⌥T</dt><dd>Go to Todo</dd>
 <dt>⌃⌥J ⌃⌥K</dt><dd>Go to the list before or after this one, in the sidebar's order</dd>
-<dt>⌃⌥P ⌃⌥N</dt><dd>Newer or older notes</dd>
+<dt>⌃⌥P ⌃⌥N</dt><dd>Newer or older notes, or the page before or after</dd>
 <dt>⌃⌥A</dt><dd>New note, in the notebook you're in</dd>
 <dt>⌃⌥E</dt><dd>Edit a note; in the editor, done</dd>
 <dt>⌃⌥I</dt><dd>Pin a note, or unpin it</dd>

@@ -981,7 +981,7 @@ body:has(#saved:popover-open) .chip.saved .chev, body:has(#tagged:popover-open) 
 
 /* Forms on the feeds pages: fields filled with the panel gray, without an edge, as the pills and segments;
    as tall as the pill buttons beside them (the 1px edge kept, unseen). */
-input[type="text"], input[type="search"], input[type="password"], select {
+input:is([type="text"], [type="search"], [type="password"], [type="date"]), select {
   width: 100%;
   min-width: 0;
   height: 40px;
@@ -1053,10 +1053,10 @@ input::placeholder { color: var(--text2); } /* Safari's own gray is 2:1 on the p
 /* iOS zooms in on a field under 16px as it gets focus, and stays zoomed: there, and only there (its own property),
    they're 16px. */
 @supports (-webkit-touch-callout: none) {
-  input[type="text"], input[type="search"], input[type="password"], select { font-size: 16px; }
+  input:is([type="text"], [type="search"], [type="password"], [type="date"]), select { font-size: 16px; }
 }
 
-input[type="text"]:focus, input[type="search"]:focus, input[type="password"]:focus, select:focus {
+input:is([type="text"], [type="search"], [type="password"], [type="date"]):focus, select:focus {
   outline: 2px solid var(--accent-text);
   outline-offset: -1px;
 }

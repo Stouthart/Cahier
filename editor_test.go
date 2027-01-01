@@ -87,7 +87,7 @@ print(JSON.stringify(out));
 			t.Errorf("%s: a second round changes it:\n%s", name, diffLines(once, twice))
 		}
 		dir := filepath.Dir(name)
-		a, b := string(render(orig, dir)), string(render([]byte(once), dir))
+		a, b := string(render(orig, dir, none)), string(render([]byte(once), dir, none))
 		switch {
 		case a == b:
 		case norm(a) == norm(b):

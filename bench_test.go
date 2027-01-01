@@ -180,7 +180,7 @@ func BenchmarkVault(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			for _, f := range files {
-				describe(&note{Path: f.n.Path, Dir: f.n.Dir, Title: f.n.Title}, f.b)
+				describe(&note{Path: f.n.Path, Dir: f.n.Dir, Title: f.n.Title}, f.b, none)
 			}
 		}
 	})

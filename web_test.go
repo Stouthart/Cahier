@@ -3,17 +3,22 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"html"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // notesWeb is the app signed in, with notes (path: text) in its vault.
@@ -31,6 +36,138 @@ func notesWeb(t *testing.T, notes ...string) (*lockedWeb, *http.Cookie) {
 		t.Fatal(err)
 	}
 	return l, l.signIn("")
+}
+
+// opener gives what an address on the page of the note at p opens, as a browser asks Cahier for it: what the file or
+// note says it is (IS:name;), with the query it's opened with and the address's fragment; or "nothing: " and the answer.
+func opener(l *lockedWeb, c *http.Cookie, p string) func(string) string {
+	base, err := url.Parse(noteAddr(p))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	seen := map[string]string{}
+	return func(address string) string {
+		u, err := base.Parse(address)
+		if err != nil || u.Host != "" || u.Scheme != "" {
+			return "elsewhere: " + address
+		}
+		at := u.RequestURI()
+		if seen[at] == "" {
+			rec := l.do("GET", at, nil, "", c)
+			_, query, _ := strings.Cut(at, "?")
+			if to := rec.Header().Get("Location"); strings.HasPrefix(to, "/n/") {
+				rec = l.do("GET", to, nil, "", c)
+				_, query, _ = strings.Cut(to, "?")
+			}
+			query, _ = url.PathUnescape(query)
+			_, is, ok := strings.Cut(rec.Body.String(), "IS:")
+			is, _, _ = strings.Cut(is, ";")
+			if seen[at] = html.UnescapeString(strings.ReplaceAll(is, "&amp;", "&")) + " ? " + query; !ok {
+				seen[at] = "nothing: " + strconv.Itoa(rec.Code)
+			}
+		}
+		return seen[at] + " # " + u.Fragment
+	}
+}
+
+// TestMoveKeepsEveryLink opens every kind of link of a note on its page, before and after each kind of move: to another
+// notebook, to one and under another name, and renamed where it is. Each leads to the file or note it names, with its
+// query and its fragment; each notebook has files of the same names, so one that leads to the wrong one shows.
+func TestMoveKeepsEveryLink(t *testing.T) {
+	names := []string{"Guide.md", "Budget.md", "Why?.md", "Guide.md?copy.md", "a b (c).md", "Sub/Roof.md", "Dot.v1.md", "Both", "Both.md",
+		"diagram.png", "v.png", "v.png?v=2", "P & Q=1.pdf", "é ü.png", "attachments/x.png", "100%.png", "100% done.png", "it's [1].png"}
+	// How a note can write a name besides escaped: with a ? or a % as it is. In HTML that's another address.
+	asIs := map[string]string{"Why?.md": "Why?.md", "Guide.md?copy.md": "Guide.md?copy.md", "v.png?v=2": "v.png?v=2",
+		"100%.png": "100%.png", "100% done.png": "100%%20done.png"}
+	type link struct{ text, want string }
+	tags := regexp.MustCompile(`(?:href|src)="([^"]*)"`)
+	attr := strings.NewReplacer("&", "&amp;", "'", "&#39;")
+	var moves sync.WaitGroup // side by side, each in a Cahier of its own
+	for _, m := range [][2]string{{"Work/Guide.md", "Home/Guide.md"}, {"Work/Guide.md", "Home/Deep/Handbook.md"}, {"Work/Guide.md", "Work/Handbook.md"},
+		{"Work/Plans/Guide.md", "Home/Guide.md"}, {"Work/Plans/Guide.md", "Work/Plans/Handbook.md"}, {"Work/Plans/Guide.md", "R & D = (new)/The guide (2).md"}} {
+		from, to := m[0], m[1]
+		notes := []string{from, ""}
+		for _, dir := range []string{"Work", "Work/Plans", "Home", "Home/Deep", "R & D = (new)"} {
+			for _, f := range names {
+				if p := dir + "/" + f; p != from && p != to {
+					notes = append(notes, p, "IS:"+p+";")
+				}
+			}
+		}
+		var links []link
+		for _, f := range names {
+			for _, in := range []string{"", "./", "../" + path.Base(dirOf(from)) + "/", "../"} {
+				if in == "../" && dirOf(from) == "Work" {
+					continue
+				}
+				for _, behind := range []string{"", "#a", "?v=3", "?v=3&w=4#a", "?ref=x/../diagram.png", "?ref=Notes.md", "?back=/pinned"} {
+					if in == "./" && behind != "" {
+						continue
+					}
+					query, frag, _ := strings.Cut(strings.TrimPrefix(behind, "?"), "#")
+					leads := func(f string) string {
+						p := path.Join(dirOf(from), in, f)
+						if p == from {
+							p = "itself"
+						}
+						return p + " ? " + query + " # " + frag
+					}
+					markdown := func(d string) {
+						for _, s := range []string{"[x](" + d + ")", "[x](<" + d + ">)", "![x](" + d + ")", "[x][r#]\n\n[r#]: " + d} {
+							links = append(links, link{s, leads(f)})
+						}
+					}
+					d := in + escapePath(f) + behind
+					markdown(d)
+					if s := asIs[f]; s != "" {
+						markdown(in + s + behind)
+					}
+					want := leads(f)
+					for _, s := range []string{`<a href="` + attr.Replace(d) + `">x</a>`, `<a href='` + attr.Replace(d) + `'>x</a>`, `<img src="` + attr.Replace(d) + `">`} {
+						if f == "Both" { // the note is there without its .md too, and first
+							want = leads("Both.md")
+						}
+						links = append(links, link{s, want})
+					}
+					if s, ok := strings.CutSuffix(f, ".md"); ok {
+						links = append(links, link{`<a href="` + attr.Replace(in+escapePath(s)+behind) + `">x</a>`, want})
+					}
+				}
+			}
+		}
+		var b strings.Builder
+		b.WriteString("IS:itself;\n\n")
+		for i, s := range links {
+			b.WriteString("x " + strings.ReplaceAll(s.text, "[r#]", "[r"+strconv.Itoa(i)+"]") + "\n\n")
+		}
+		notes[1] = b.String()
+		l, c := notesWeb(t, notes...)
+		moves.Go(func() {
+			check := func(p string) {
+				open := opener(l, c, p)
+				_, page, _ := strings.Cut(l.do("GET", noteAddr(p), nil, "", c).Body.String(), "IS:itself;")
+				on := tags.FindAllStringSubmatch(page, -1)
+				failed := 0
+				for i, s := range links {
+					if got := open(html.UnescapeString(on[i][1])); got != s.want {
+						if failed++; failed <= 5 {
+							t.Errorf("%s → %s, at %s: %s opens %s, want %s", from, to, p, s.text, got, s.want)
+						}
+					}
+				}
+				if failed > 0 {
+					t.Errorf("%s → %s, at %s: %d of %d links", from, to, p, failed, len(links))
+				}
+			}
+			check(from)
+			if got, err := l.w.v.relocate(from, dirOf(to), titleOf(to)); err != nil || got != to {
+				t.Error(got, err)
+				return
+			}
+			check(to)
+		})
+	}
+	moves.Wait()
 }
 
 func (l *lockedWeb) note(p string) string {
@@ -53,7 +190,7 @@ var testNotes = []string{
 // the editor's by a nonce new each time.
 func TestPages(t *testing.T) {
 	l, c := notesWeb(t, testNotes...)
-	for _, p := range []string{"/", "/pinned", "/f/Work", "/tag/urgent", "/search?q=idea", "/todo", "/trash", "/notebooks", "/settings", "/search?q=nothing"} {
+	for _, p := range []string{"/", "/pinned", "/f/Work", "/tag/urgent", "/search?q=idea", "/todo", "/due", "/trash", "/notebooks", "/settings", "/search?q=nothing"} {
 		rec := l.do("GET", p, nil, "", c)
 		if rec.Code != 200 {
 			t.Errorf("%s: %d", p, rec.Code)
@@ -97,8 +234,11 @@ func TestPages(t *testing.T) {
 		t.Error("a tag's page: no Tags tab chosen with its menu, or Tags still in the Lists menu, or not in the sidebar")
 	}
 	// Todo has no View: its task cards have no list view. Search stays, as on every list; the others keep View.
-	if body := l.do("GET", "/todo", nil, "", c).Body.String(); strings.Contains(body, `action="/settings/view"`) || !strings.Contains(body, `aria-label="Search"`) {
-		t.Error("Todo has View, or no Search")
+	// Nor Sort; and so for Due.
+	for _, p := range []string{"/todo", "/due"} {
+		if body := l.do("GET", p, nil, "", c).Body.String(); strings.Contains(body, `action="/settings/view"`) || strings.Contains(body, `action="/settings/sort"`) || !strings.Contains(body, `aria-label="Search"`) {
+			t.Errorf("%s has View or Sort, or no Search", p)
+		}
 	}
 	if body := l.do("GET", "/", nil, "", c).Body.String(); !strings.Contains(body, `action="/settings/view"`) {
 		t.Error("All has no View")
@@ -252,7 +392,8 @@ func TestUpload(t *testing.T) {
 	l, c := notesWeb(t, testNotes...)
 	var body bytes.Buffer
 	mw := multipart.NewWriter(&body)
-	fw, _ := mw.CreateFormFile("file", "photo.jpg")
+	const name = "Draft %20 (final).jpg"
+	fw, _ := mw.CreateFormFile("file", name)
 	fw.Write([]byte("jpg"))
 	mw.Close()
 	req := httptest.NewRequest("POST", "/attach/Work/Plan", &body)
@@ -260,12 +401,30 @@ func TestUpload(t *testing.T) {
 	req.AddCookie(c)
 	rec := httptest.NewRecorder()
 	l.h.ServeHTTP(rec, req)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "attachments/photo.jpg") {
+	var upload struct{ Link, Name string }
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &upload) != nil || upload.Name != name {
 		t.Fatalf("upload: %d %s", rec.Code, rec.Body.String())
 	}
-	if l.note("Work/attachments/photo.jpg") != "jpg" {
-		t.Error("the file isn't there")
+	text := "![photo](" + upload.Link + ")"
+	if _, err := l.w.v.create("Work", "Photo", text); err != nil {
+		t.Fatal(err)
 	}
+	check := func(note string) {
+		t.Helper()
+		body := l.do("GET", note, nil, "", c).Body.String()
+		m := regexp.MustCompile(`<img src="([^"]+)" alt="photo"`).FindStringSubmatch(body)
+		if len(m) != 2 {
+			t.Fatalf("no photo in %s", note)
+		}
+		if got := l.do("GET", html.UnescapeString(m[1]), nil, "", c); got.Code != 200 || got.Body.String() != "jpg" {
+			t.Errorf("%s: photo at %s returned %d", note, m[1], got.Code)
+		}
+	}
+	check("/n/Work/Photo")
+	if _, err := l.w.v.relocate("Work/Photo.md", "Inbox", "Photo"); err != nil {
+		t.Fatal(err)
+	}
+	check("/n/Inbox/Photo")
 }
 
 // TestNewMove: New opens an empty note, Move renames and files it, and nothing is left at /capture.
@@ -319,6 +478,21 @@ func TestCrossSite(t *testing.T) {
 	l.h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden || l.w.v.get("Work/Plan.md") == nil {
 		t.Errorf("a cross-site remove: %d", rec.Code)
+	}
+}
+
+// TestRemoveWarning: the notebooks page says what goes along with one removed, only where one can be.
+func TestRemoveWarning(t *testing.T) {
+	l, c := notesWeb(t, "Inbox/Idea.md", "An idea", "Work/Plan.md", "A plan")
+	const says = "pictures and files to the Trash"
+	if page := l.do("GET", "/notebooks", nil, "", c).Body.String(); strings.Contains(page, says) || strings.Contains(page, ">Remove<") {
+		t.Error("a warning, or a Remove, with notes in each notebook")
+	}
+	if _, err := l.w.v.mkdir("Work", "Empty"); err != nil {
+		t.Fatal(err)
+	}
+	if page := l.do("GET", "/notebooks", nil, "", c).Body.String(); !strings.Contains(page, says) || !strings.Contains(page, ">Remove<") {
+		t.Error("an empty section can be removed without the warning")
 	}
 }
 
@@ -560,5 +734,214 @@ func TestEmptyTrashLinks(t *testing.T) {
 	}
 	if b, err := os.ReadFile(outside); err != nil || string(b) != "keep" {
 		t.Errorf("what the link named: %q %v", b, err)
+	}
+}
+
+// titles are the cards' titles on a list's page, in order.
+func titles(body string) []string {
+	var out []string
+	for _, m := range regexp.MustCompile(`<a class="open" href="[^"]*">([^<]*)</a>`).FindAllStringSubmatch(body, -1) {
+		out = append(out, m[1])
+	}
+	return out
+}
+
+// TestSort: a browser's lists go by title once it chose so, the pinned first in All still; back by date, the last
+// edited first; and the choice starts the list from its first page.
+func TestSort(t *testing.T) {
+	l, c := notesWeb(t, "Inbox/beta.md", "x", "Inbox/Alpha.md", "x", "Work/gamma.md", "x", "Work/Zed.md", "---\npinned: true\n---\nx")
+	for i, n := range []string{"Inbox/Alpha.md", "Work/Zed.md", "Inbox/beta.md", "Work/gamma.md"} { // gamma the last edited
+		at := time.Now().Add(time.Duration(i-10) * time.Hour)
+		if err := os.Chtimes(filepath.Join(l.w.v.dir, filepath.FromSlash(n)), at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.w.v.scan(); err != nil {
+		t.Fatal(err)
+	}
+	rec := l.do("POST", "/settings/sort", url.Values{"sort": {"title"}, "back": {"/f/Inbox"}}, "", c)
+	by := cookieNamed(rec, "sort")
+	if rec.Code != 303 || rec.Header().Get("Location") != "/f/Inbox" || by == nil || by.Value != "title" {
+		t.Fatalf("sort by title: %d %v", rec.Code, rec.Header())
+	}
+	for _, x := range []struct {
+		path        string
+		date, title []string
+	}{
+		{"/", []string{"Zed", "gamma", "beta", "Alpha"}, []string{"Zed", "Alpha", "beta", "gamma"}},
+		{"/f/Inbox", []string{"beta", "Alpha"}, []string{"Alpha", "beta"}},
+		{"/f/Work", []string{"gamma", "Zed"}, []string{"gamma", "Zed"}},
+		{"/search?q=x", []string{"gamma", "beta", "Zed", "Alpha"}, []string{"Alpha", "beta", "gamma", "Zed"}},
+	} {
+		if got := titles(l.do("GET", x.path, nil, "", c).Body.String()); !slices.Equal(got, x.date) {
+			t.Errorf("%s by date: %v, want %v", x.path, got, x.date)
+		}
+		if got := titles(l.do("GET", x.path, nil, "", c, by).Body.String()); !slices.Equal(got, x.title) {
+			t.Errorf("%s by title: %v, want %v", x.path, got, x.title)
+		}
+	}
+	if set := l.do("POST", "/settings/sort", url.Values{"sort": {"date"}}, "", c, by).Header().Get("Set-Cookie"); !strings.HasPrefix(set, "sort=;") || !strings.Contains(set, "Max-Age=0") {
+		t.Errorf("sort by date: the choice stays: %q", set)
+	}
+	if rec := l.do("POST", "/settings/sort", url.Values{"sort": {"size"}}, "", c); rec.Code != 400 {
+		t.Errorf("an unknown sort: %d", rec.Code)
+	}
+	// Its menu comes back to the list's first page, and by title the pages are Previous and Next.
+	for i := range pageSize + 1 {
+		os.WriteFile(filepath.Join(l.w.v.dir, "Work", fmt.Sprintf("n%02d.md", i)), []byte("y"), 0o600)
+	}
+	l.w.v.scan()
+	body := l.do("GET", "/f/Work?page=2", nil, "", c, by).Body.String()
+	if !strings.Contains(body, `action="/settings/sort"><input type="hidden" name="back" value="/f/Work">`) ||
+		!strings.Contains(body, `aria-label="Previous"`) || strings.Contains(body, `aria-label="Newer"`) {
+		t.Error("by title, page 2 has no way back to page 1, or says Newer")
+	}
+}
+
+func TestDueEditConflict(t *testing.T) {
+	const a, b, c = "2027-01-10", "2027-01-11", "2027-01-12"
+	l, cookie := notesWeb(t, "Inbox/Plan.md", "---\ndue: "+a+"\n---\nbody")
+	if page := l.do("GET", "/edit/Inbox/Plan", nil, "", cookie); !strings.Contains(page.Body.String(), `name="wasDue" value="`+a+`"`) {
+		t.Error("the form didn't keep the date it showed")
+	}
+	submit := func(title, was, due string) string {
+		form := url.Values{"note": {"Inbox/Plan"}, "folder": {"Inbox"}, "title": {title}, "wasDue": {was}, "due": {due}}
+		return l.do("POST", "/move", form, "", cookie).Header().Get("Location")
+	}
+	submit("Plan", a, b)
+	if to := submit("Changed", a, c); to != "/edit/Inbox/Plan?did=conflict" {
+		t.Fatalf("two different date edits: %q", to)
+	}
+	if to := submit("Renamed", a, a); to != "/n/Inbox/Renamed?did=renamed" || l.note("Inbox/Renamed.md") != "---\ndue: "+b+"\n---\nbody" {
+		t.Error("a rename from an old tab lost the other tab's date")
+	}
+	// A form of before the date went along (a tab left open over an update) can't say which date it had.
+	form := url.Values{"note": {"Inbox/Renamed"}, "folder": {"Inbox"}, "title": {"Older"}, "due": {a}}
+	if to := l.do("POST", "/move", form, "", cookie).Header().Get("Location"); to != "/edit/Inbox/Renamed?did=conflict" ||
+		l.note("Inbox/Renamed.md") != "---\ndue: "+b+"\n---\nbody" {
+		t.Errorf("an older form: %q, %q", to, l.note("Inbox/Renamed.md"))
+	}
+	l.do("POST", "/due?was="+b, url.Values{"note": {"Inbox/Renamed"}}, "", cookie) // done: the date is off
+	if to := l.do("POST", "/move", form, "", cookie).Header().Get("Location"); to != "/edit/Inbox/Renamed?did=conflict" || l.note("Inbox/Renamed.md") != "body" {
+		t.Errorf("an older form, the date taken off since: %q, %q", to, l.note("Inbox/Renamed.md"))
+	}
+}
+
+func TestFailedDueMoveKeepsOriginal(t *testing.T) {
+	text := strings.Repeat("a", maxNote)
+	l, c := notesWeb(t, "Work/Plan.md", text)
+	form := url.Values{"note": {"Work/Plan"}, "folder": {"Inbox"}, "title": {"New"}, "wasDue": {""}, "due": {"2027-01-12"}}
+	r := l.do("POST", "/move", form, "", c)
+	if r.Code != http.StatusUnprocessableEntity || !strings.Contains(r.Body.String(), "too large to save") {
+		t.Errorf("move: status %d, expected an editor with a size error", r.Code)
+	}
+	if l.w.v.get("Inbox/New.md") != nil || l.note("Work/Plan.md") != text {
+		t.Error("the rejected change moved the note")
+	}
+}
+
+func TestDueReturnPage(t *testing.T) {
+	var notes []string
+	for i := range pageSize + 2 {
+		notes = append(notes, fmt.Sprintf("Inbox/D%02d.md", i), "---\ndue: 2027-01-15\n---\nx")
+	}
+	l, c := notesWeb(t, notes...)
+	for _, page := range []string{"/due", "/due?page=2"} {
+		body := l.do("GET", page, nil, "", c).Body.String()
+		if !strings.Contains(body, `name="back" value="`+page+`"`) {
+			t.Errorf("completing a note doesn't return to %s", page)
+		}
+		m := regexp.MustCompile(`href="(/n/Inbox/D[^"]+)"`).FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("no note on %s", page)
+		}
+		u, err := url.Parse(html.UnescapeString(m[1]))
+		if err != nil || u.Query().Get("back") != page {
+			t.Errorf("opening %q doesn't preserve the page", m[1])
+		}
+	}
+}
+
+// TestDue: a date set in the Note card is a line in the note's file, shown on its card, its page and in Due, by day;
+// ticked there, the date goes and the note stays.
+func TestDue(t *testing.T) {
+	l, c := notesWeb(t, "Inbox/Late.md", "---\ndue: 2027-01-14\n---\nx", "Inbox/Now.md", "---\ndue: '2027-01-15'\n---\n- [ ] x",
+		"Work/Soon.md", "---\ndue: 2027-01-22T09:00\n---\nx", "Work/Far.md", "---\ndue: 2028-02-01\n---\nx", "Work/Odd.md", "---\ndue: next week\n---\nx", "Work/None.md", "x")
+	l.w.v.now = func() time.Time { return time.Date(2027, 1, 15, 23, 0, 0, 0, time.Local) }
+	due := func() string { return l.do("GET", "/due", nil, "", c).Body.String() }
+	body := due()
+	last := -1
+	for _, want := range []string{`<h2 class="late">Overdue</h2>`, `/n/Inbox/Late?back=`, `<h2>Today</h2>`, `/n/Inbox/Now?back=`, `Inbox · today · 1 open</p>`,
+		`<h2>Next 7 days</h2>`, `/n/Work/Soon?back=`, `Work · Jan 22</p>`, `<h2>Later</h2>`, `/n/Work/Far?back=`, `Work · Feb 1, 2028</p>`} {
+		i := strings.Index(body, want)
+		if i <= last {
+			t.Errorf("Due has no %s after the one before it", want)
+		}
+		last = max(last, i)
+	}
+	if !strings.Contains(body, `<span class="count">4 notes</span>`) || strings.Contains(body, "/n/Work/Odd?") || strings.Contains(body, "/n/Work/None?") {
+		t.Error("Due counts or lists a note without a date")
+	}
+	if !regexp.MustCompile(`(?s)<a[^>]* href="/pinned".*?</a>\s*<a class="on" aria-current="page" href="/due">.*?<span class="n">4</span></a>\s*<a href="/todo"`).MatchString(body) {
+		t.Error("Due isn't right after Todo in the Lists, with its count")
+	}
+	if all := l.do("GET", "/", nil, "", c).Body.String(); !strings.Contains(all, ` · <span class="late">due Jan 14</span></p>`) || !strings.Contains(all, ` · 1 open · due today</p>`) {
+		t.Error("the cards don't say when their notes are due")
+	}
+	if n := l.do("GET", "/n/Inbox/Late", nil, "", c).Body.String(); !strings.Contains(n, ` · <span class="late">due Jan 14</span>`) {
+		t.Error("a note's page doesn't say when it's due")
+	}
+
+	// A tick takes the date off; one from an old page, of another date, changes nothing.
+	tick := func(note, was string) string {
+		return l.do("POST", "/due?was="+was, url.Values{"note": {note}, "back": {"/due"}}, "", c).Header().Get("Location")
+	}
+	if to := tick("Inbox/Late", "2027-01-13"); to != "/due?did=conflict" || !strings.Contains(l.note("Inbox/Late.md"), "due: 2027-01-14") {
+		t.Errorf("a tick from an old page: %q", to)
+	}
+	if to := tick("Inbox/Late", "2027-01-14"); to != "/due?did=undue" || l.note("Inbox/Late.md") != "x" {
+		t.Errorf("ticked: %q, the note is %q", to, l.note("Inbox/Late.md"))
+	}
+	if to := tick("Inbox/Gone", "2027-01-14"); to != "/due?did=conflict" {
+		t.Errorf("a note that's gone: %q", to)
+	}
+
+	// The Note card sets it, changes it with the title, and takes it off; the rest of the front matter stays.
+	move := func(note, title, folder, due string) (int, string) {
+		was := ""
+		if n := l.w.v.get(note + ".md"); n != nil {
+			was = n.Due
+		}
+		rec := l.do("POST", "/move", url.Values{"note": {note}, "title": {title}, "folder": {folder}, "wasDue": {was}, "due": {due}}, "", c)
+		return rec.Code, rec.Header().Get("Location")
+	}
+	if _, to := move("Work/None", "None", "Work", "2027-03-01"); to != "/n/Work/None?did=due" || l.note("Work/None.md") != "---\ndue: 2027-03-01\n---\nx" {
+		t.Errorf("set: %q, %q", to, l.note("Work/None.md"))
+	}
+	if body := l.do("GET", "/edit/Work/None", nil, "", c).Body.String(); !strings.Contains(body, `<input type="date" name="due" value="2027-03-01">`) {
+		t.Error("the editor doesn't show the due date")
+	} else if i := strings.Index(body, `id="about"`); i < 0 || i > strings.Index(body, `id="editor"`) {
+		t.Error("the editor's title, notebook and due date aren't above its text")
+	}
+	if _, to := move("Work/None", "Some", "Inbox", "2027-03-02"); to != "/n/Inbox/Some?did=moved" || !strings.Contains(l.note("Inbox/Some.md"), "due: 2027-03-02") {
+		t.Errorf("moved with a date: %q", to)
+	}
+	if _, to := move("Inbox/Some", "Some", "Inbox", ""); to != "/n/Inbox/Some?did=undue" || l.note("Inbox/Some.md") != "x" {
+		t.Errorf("taken off: %q, %q", to, l.note("Inbox/Some.md"))
+	}
+	if _, to := move("Inbox/Some", "Some", "Inbox", ""); to != "/n/Inbox/Some" {
+		t.Errorf("nothing changed: %q", to)
+	}
+	if code, _ := move("Inbox/Some", "Some", "Inbox", "2027-02-30"); code != 400 {
+		t.Errorf("a day that isn't there: %d", code)
+	}
+	// Another editor's due: that's no date stays, as does one a form without the field says nothing of.
+	move("Work/Odd", "Odd", "Work", "")
+	if !strings.Contains(l.note("Work/Odd.md"), "due: next week") {
+		t.Error("a due: line Cahier can't read was taken out")
+	}
+	l.do("POST", "/move", url.Values{"note": {"Work/Far"}, "title": {"Farther"}, "folder": {"Work"}}, "", c)
+	if !strings.Contains(l.note("Work/Farther.md"), "due: 2028-02-01") {
+		t.Error("a form without a due date took it off")
 	}
 }

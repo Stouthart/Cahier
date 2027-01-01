@@ -798,7 +798,7 @@ func TestLoginAddressesAreReserved(t *testing.T) {
 func TestNoScript(t *testing.T) {
 	l := withPassword(t)
 	c := l.signIn("")
-	for _, p := range []string{"/login", "/", "/settings", "/notebooks", "/todo", "/trash"} {
+	for _, p := range []string{"/login", "/", "/settings", "/notebooks", "/todo", "/due", "/trash"} {
 		rec := l.do("GET", p, nil, "", c)
 		if p == "/login" {
 			rec = l.do("GET", p, nil, "")
@@ -870,7 +870,7 @@ func TestPasswdCommand(t *testing.T) {
 	}
 }
 
-// The header's Search and View are one capsule, as in Courant; New note and the gear are circles of their own, before
+// The header's Search, Sort and View are one capsule, as in Courant; New note and the gear are circles of their own, before
 // it and after it. The open search stays in the capsule, lit.
 func TestHeaderCapsule(t *testing.T) {
 	l := withPassword(t)
@@ -884,9 +884,9 @@ func TestHeaderCapsule(t *testing.T) {
 		}
 		capsule := page[open:]
 		capsule = capsule[:at(capsule, "</div>")]
-		search, view := at(capsule, `accesskey="s"`), at(capsule, `aria-label="Show as `)
-		if search < 0 || view < search || strings.Count(capsule, `class="icon`) != 2 {
-			t.Errorf("%s: the capsule is not Search, then View:\n%s", p, capsule)
+		search, sort, view := at(capsule, `accesskey="s"`), at(capsule, `class="icon sorter wide" popovertarget="sort"`), at(capsule, `aria-label="Show as `)
+		if search < 0 || sort < search || view < sort || strings.Count(capsule, `class="icon`) != 3 {
+			t.Errorf("%s: the capsule is not Search, Sort, then View:\n%s", p, capsule)
 		}
 		if add := at(page, `action="/new"`); add < 0 || add > open {
 			t.Errorf("%s: New note is not a circle of its own before the capsule", p)

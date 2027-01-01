@@ -56,22 +56,24 @@ type web struct {
 
 // page is what every template gets.
 type page struct {
-	Title  string
-	Parent string // the page above this one in the breadcrumb: a section's notebook; "" for none (a note's title stands alone)
-	Up     string // where Parent links
-	V      string
-	Theme  string
-	Nonce  string // the editor's page: the nonce its styles take
-	Path   string // the list's own address, without its page
-	Here   string // this page's address, for the forms on it to come back to
-	Back   string // where a back arrow goes
-	List   bool   // the browser shows the notes as a list, not as cards (Settings, or the header's toggle)
+	Title   string
+	Parent  string // the page above this one in the breadcrumb: a section's notebook; "" for none (a note's title stands alone)
+	Up      string // where Parent links
+	V       string
+	Theme   string
+	Nonce   string // the editor's page: the nonce its styles take
+	Path    string // the list's own address, without its page
+	Here    string // this page's address, for the forms on it to come back to
+	Back    string // where a back arrow goes
+	List    bool   // the browser shows the notes as a list, not as cards (Settings, or the header's toggle)
+	ByTitle bool   // and has them by title, A to Z, not the last edited first (Settings, or the header's Sort)
 
 	// Where this page is, in the sidebar and the tabs.
 	All      bool
 	Folder   string // the folder shown or searched, "" for none
 	Pinned   bool
 	Todo     bool
+	Due      bool
 	Tags     bool // a tag's page
 	Tag      string
 	Trash    bool
@@ -84,6 +86,7 @@ type page struct {
 	Total    int // every note
 	PinnedN  int
 	OpenN    int // the checkboxes not ticked, in every note
+	DueN     int // the notes with a due date
 	TrashN   int
 	TagList  []tagRow
 	NextChip string
@@ -107,6 +110,7 @@ type page struct {
 	Colors  []string
 
 	Groups  []todoGroup
+	Dues    []dueGroup
 	Trashed []trashRow
 	BinKept string // the Trash's removed notebooks and sections, when it holds no notes
 	BinSum  string // Empty the Trash: the sum of what it was asked about
@@ -142,6 +146,12 @@ type book struct {
 	Sections []book
 }
 
+// CanRemove is whether the page shows a Remove: a notebook or section without notes.
+func (p page) CanRemove() bool {
+	empty := func(b book) bool { return b.Count == 0 }
+	return slices.ContainsFunc(p.Books, func(b book) bool { return empty(b) || slices.ContainsFunc(b.Sections, empty) })
+}
+
 type tagRow struct {
 	Name  string
 	Addr  string
@@ -163,7 +173,9 @@ type card struct {
 	Pinned  bool
 	Open    int // checkboxes not ticked
 	Done    int
-	Share   bool // words or a picture to share, and not too large to read
+	Due     string // the day it's due, in words; "" for none
+	Late    bool   // and that day has passed
+	Share   bool   // words or a picture to share, and not too large to read
 }
 
 type noteView struct {
@@ -175,6 +187,8 @@ type noteView struct {
 	AttachAddr string
 	TagRows    []tagRow
 	Open       int
+	DueIn      string // the day it's due, in words; "" for none
+	Late       bool   // and that day has passed
 }
 
 type folderOpt struct {
@@ -188,6 +202,18 @@ type todoGroup struct {
 	Note  card
 	Ver   string
 	Tasks []task
+}
+
+// dueGroup is a card of Due's: its notes, by their date.
+type dueGroup struct {
+	Name  string
+	Late  bool
+	Notes []dueNote
+}
+
+type dueNote struct {
+	card
+	Date string // YYYY-MM-DD, as the form sends it back
 }
 
 type trashRow struct {
@@ -265,6 +291,8 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /tag/{tag...}", w.list)
 	mux.HandleFunc("GET /search", w.list)
 	mux.HandleFunc("GET /todo", w.todo)
+	mux.HandleFunc("GET /due", w.due)
+	mux.HandleFunc("POST /due", w.undue)
 	mux.HandleFunc("GET /trash", w.trash)
 	mux.HandleFunc("POST /trash/restore", w.restore)
 	mux.HandleFunc("POST /trash/purge", w.purge)
@@ -288,6 +316,7 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("GET /settings", w.settings)
 	mux.HandleFunc("POST /settings/theme", w.setTheme)
 	mux.HandleFunc("POST /settings/view", w.setView)
+	mux.HandleFunc("POST /settings/sort", w.setSort)
 	if w.key != nil {
 		mux.HandleFunc("POST /settings/claude", w.setClaude)
 		mux.HandleFunc("POST /mcp", w.mcp)
@@ -392,11 +421,11 @@ func headers(h http.Handler) http.Handler {
 }
 
 // side fills in what the sidebar and the tabs show on every page: the notebooks with their sections and counts, the
-// counts of Pinned, Todo and Trash, and the tags.
+// counts of Pinned, Due, Todo and Trash, and the tags.
 func (w *web) side(p *page) []*note {
 	notes, t := w.v.index()
 	counts := t.inDir
-	p.Total, p.PinnedN, p.OpenN = len(notes), t.pinned, t.open
+	p.Total, p.PinnedN, p.OpenN, p.DueN = len(notes), t.pinned, t.open, t.due
 	p.TrashN = w.v.trashCount()
 	var books []book
 	for _, d := range w.v.folderList() {
@@ -446,7 +475,7 @@ func boolInt(b bool) int {
 }
 
 // neighbors are the lists either side of this one in the sidebar's order, for the keys K and J: All, the notebooks,
-// then Pinned, Todo, the tags and Trash. A section's page counts as its notebook's, a note's not at all.
+// then the tags, Pinned, Due, Todo and Trash. A section's page counts as its notebook's, a note's not at all.
 func neighbors(p *page) (next, prev string) {
 	order := []string{"/"}
 	i := -1
@@ -469,6 +498,7 @@ func neighbors(p *page) (next, prev string) {
 		add(t.Addr, t.On)
 	}
 	add("/pinned", p.Pinned)
+	add("/due", p.Due)
 	add("/todo", p.Todo)
 	add("/trash", p.Trash)
 	if i < 0 || p.Search || p.N != nil {
@@ -500,7 +530,7 @@ func folderAddr(d string) string {
 // lastName is a folder's own name, the last of its path.
 func lastName(d string) string { return d[strings.LastIndexByte(d, '/')+1:] }
 
-func toCard(n *note) card {
+func (w *web) toCard(n *note) card {
 	c := card{Key: keyOf(n.Path), Addr: noteAddr(n.Path), Title: n.Title, Mod: n.Mod.Unix(), Excerpt: n.Excerpt,
 		Image: n.Image, Color: n.Color, Pinned: n.Pinned, Share: !n.Big && (n.Words > 0 || n.Image != "")}
 	if n.Dir != "" {
@@ -513,20 +543,39 @@ func toCard(n *note) card {
 			c.Open++
 		}
 	}
+	c.Due, c.Late = w.dueIn(n.Due)
 	return c
 }
 
+// dueIn says when a date (YYYY-MM-DD) is, as a phrase goes on from "due": today, tomorrow, Jan 15, or Jan 15, 2028 when
+// it's half a year away or more; and whether it has passed.
+func (w *web) dueIn(date string) (words string, late bool) {
+	d, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return "", false
+	}
+	now := w.v.now()
+	switch today := now.Format(time.DateOnly); {
+	case date == today:
+		return "today", false
+	case date == now.AddDate(0, 0, 1).Format(time.DateOnly):
+		return "tomorrow", false
+	case d.Sub(now).Abs() < 183*24*time.Hour:
+		return d.Format("Jan 2"), date < today
+	default:
+		return d.Format("Jan 2, 2006"), date < today
+	}
+}
+
 // list is a list of notes as cards: All (the pinned first), a notebook or section (its notes and its sections'),
-// Pinned, a tag's, and a search's.
+// Pinned, a tag's, and a search's; the last edited first, or by title where the browser chose that.
 func (w *web) list(rw http.ResponseWriter, r *http.Request) {
 	notes := w.v.all()
-	p := page{Title: "All", Path: r.URL.Path, Here: r.URL.RequestURI(), List: listView(r)}
+	p := page{Title: "All", Path: r.URL.Path, Here: r.URL.RequestURI(), List: listView(r), ByTitle: byTitle(r)}
 	keep := func(*note) bool { return true }
 	switch {
 	case r.URL.Path == "/":
 		p.All = true
-		notes = slices.Clone(notes) // all's own order is every page's
-		slices.SortStableFunc(notes, func(a, b *note) int { return cmp.Compare(boolInt(b.Pinned), boolInt(a.Pinned)) })
 	case r.URL.Path == "/pinned":
 		p.Pinned, p.Title = true, "Pinned"
 		keep = func(n *note) bool { return n.Pinned }
@@ -575,12 +624,18 @@ func (w *web) list(rw http.ResponseWriter, r *http.Request) {
 			shown = append(shown, n)
 		}
 	}
+	if p.ByTitle {
+		slices.SortStableFunc(shown, func(a, b *note) int { return compareFold(a.Title, b.Title) })
+	}
+	if p.All {
+		slices.SortStableFunc(shown, func(a, b *note) int { return cmp.Compare(boolInt(b.Pinned), boolInt(a.Pinned)) })
+	}
 	from, to, ok := p.paginate(rw, r, len(shown))
 	if !ok {
 		return
 	}
 	for _, n := range shown[from:to] {
-		p.Cards = append(p.Cards, toCard(n))
+		p.Cards = append(p.Cards, w.toCard(n))
 	}
 	if len(p.Cards) > 0 {
 		rw.Header().Set("Content-Security-Policy", scriptCSP) // share.js
@@ -678,6 +733,7 @@ func (w *web) view(n *note) *noteView {
 			nv.Open++
 		}
 	}
+	nv.DueIn, nv.Late = w.dueIn(n.Due)
 	return nv
 }
 
@@ -689,8 +745,15 @@ func (w *web) show(rw http.ResponseWriter, r *http.Request) {
 		n = w.v.get(p)
 	}
 	if n == nil {
-		// Raw HTML in a note can hold a relative src the link fixer never sees: serve the file it names, if it's there.
-		if !w.serveFile(rw, r, r.PathValue("note")) {
+		// Raw HTML in a note can hold a relative address the link fixer never sees: serve the file it names, if it's
+		// there, or go to the note, named with its .md.
+		if p := r.PathValue("note"); isNote(path.Base(p)) && w.v.get(p) != nil {
+			to := noteAddr(p)
+			if q := r.URL.RawQuery; q != "" {
+				to += "?" + q
+			}
+			http.Redirect(rw, r, to, http.StatusSeeOther)
+		} else if !w.serveFile(rw, r, p) {
 			home(rw, r)
 		}
 		return
@@ -710,7 +773,7 @@ func (w *web) show(rw http.ResponseWriter, r *http.Request) {
 		}
 		pg.Ver = version(b)
 		_, body := splitFront(string(b))
-		pg.Doc = render([]byte(body), n.Dir)
+		pg.Doc = render([]byte(body), n.Dir, w.v.exists)
 		if pg.Doc != "" { // share.js, for its Share: an empty note has none, and runs no script
 			rw.Header().Set("Content-Security-Policy", scriptCSP)
 		}
@@ -723,7 +786,8 @@ func (w *web) show(rw http.ResponseWriter, r *http.Request) {
 var (
 	didSay = map[string]string{"moved": "Moved.", "renamed": "Renamed.", "restored": "Restored from the Trash.",
 		"colored": "Color changed.", "pinned": "Pinned.", "purged": "Deleted for good.", "added": "Added.",
-		"removed": "Removed.", "trashed": "Moved to the Trash."}
+		"removed": "Removed.", "trashed": "Moved to the Trash.", "due": "Due date set.",
+		"undue": "Due date removed."}
 	didWrong = map[string]string{"conflict": "This note changed since its page was opened. Here it is as it is now."}
 )
 
@@ -868,7 +932,7 @@ func (w *web) attach(rw http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ct := part.Header.Get("Content-Type")
-		json.NewEncoder(rw).Encode(map[string]any{"link": strings.ReplaceAll(link, " ", "%20"),
+		json.NewEncoder(rw).Encode(map[string]any{"link": escapePath(link),
 			"image": strings.HasPrefix(ct, "image/"), "name": path.Base(link)})
 		return
 	}
@@ -1014,11 +1078,12 @@ func (w *web) color(rw http.ResponseWriter, r *http.Request) {
 	http.Redirect(rw, r, editAddr(p)+"?did=colored", http.StatusSeeOther)
 }
 
-// move gives a note another title, notebook, or both, from its editor's Note card.
+// move gives a note another title, notebook or due date, or all, from its editor's Note card.
 func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 	p, ok := notePath(r.PostFormValue("note"))
 	d, dok := cleanDir(r.PostFormValue("folder"))
-	if !ok || !dok {
+	due := r.PostFormValue("due") // "" for none
+	if !ok || !dok || due != "" && dueDate(due) != due {
 		http.Error(rw, "Bad form.", http.StatusBadRequest)
 		return
 	}
@@ -1028,9 +1093,21 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 		return
 	}
 	title := strings.TrimSpace(r.PostFormValue("title"))
-	to, err := w.v.relocate(p, d, title)
+	var edit *dueEdit
+	was := r.PostFormValue("wasDue") // the date the form opened with; a form of before it had one can't tell
+	if r.PostForm.Has("due") && !r.PostForm.Has("wasDue") {
+		http.Redirect(rw, r, editAddr(p)+"?did=conflict", http.StatusSeeOther)
+		return
+	}
+	if due != was && r.PostForm.Has("due") {
+		edit = &dueEdit{was, due}
+	}
+	to, err := w.v.relocateWithDue(p, d, title, edit)
 	var ve vaultError
 	switch {
+	case errors.Is(err, errConflict):
+		http.Redirect(rw, r, editAddr(p)+"?did=conflict", http.StatusSeeOther)
+		return
 	case errors.As(err, &ve):
 		text, ver, terr := w.v.text(p)
 		if terr != nil {
@@ -1043,11 +1120,22 @@ func (w *web) move(rw http.ResponseWriter, r *http.Request) {
 		w.fail(rw, err)
 		return
 	}
-	did := "renamed"
-	if dirOf(to) != n.Dir {
+	did := ""
+	switch {
+	case dirOf(to) != n.Dir:
 		did = "moved"
+	case to != n.Path:
+		did = "renamed"
+	case edit != nil && due == "":
+		did = "undue"
+	case edit != nil:
+		did = "due"
 	}
-	http.Redirect(rw, r, noteAddr(to)+"?did="+did, http.StatusSeeOther)
+	addr := noteAddr(to)
+	if did != "" {
+		addr += "?did=" + did
+	}
+	http.Redirect(rw, r, addr, http.StatusSeeOther)
 }
 
 // formNote is the note a form names (note=), or false with the answer given.
@@ -1097,13 +1185,79 @@ func (w *web) todo(rw http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if len(open) > 0 {
-			p.Groups = append(p.Groups, todoGroup{ID: "t" + strconv.Itoa(len(p.Groups)), Note: toCard(n), Ver: n.Ver, Tasks: open})
+			p.Groups = append(p.Groups, todoGroup{ID: "t" + strconv.Itoa(len(p.Groups)), Note: w.toCard(n), Ver: n.Ver, Tasks: open})
 		}
 		if i == to {
 			break
 		}
 	}
 	w.render(rw, r, "todo", p)
+}
+
+// due is every note with a due date, by that date, in four cards: Overdue, Today, Next 7 days and Later.
+func (w *web) due(rw http.ResponseWriter, r *http.Request) {
+	p := page{Title: "Due", Path: "/due", Here: r.URL.RequestURI(), Due: true}
+	notes := dueFirst(w.side(&p))
+	from, to, ok := p.paginate(rw, r, len(notes))
+	if !ok {
+		return
+	}
+	now := w.v.now()
+	today, week := now.Format(time.DateOnly), now.AddDate(0, 0, 7).Format(time.DateOnly)
+	for _, n := range notes[from:to] {
+		name := "Later"
+		switch {
+		case n.Due < today:
+			name = "Overdue"
+		case n.Due == today:
+			name = "Today"
+		case n.Due <= week:
+			name = "Next 7 days"
+		}
+		if i := len(p.Dues) - 1; i < 0 || p.Dues[i].Name != name {
+			p.Dues = append(p.Dues, dueGroup{Name: name, Late: n.Due < today})
+		}
+		g := &p.Dues[len(p.Dues)-1]
+		g.Notes = append(g.Notes, dueNote{card: w.toCard(n), Date: n.Due})
+	}
+	w.render(rw, r, "due", p)
+}
+
+// dueFirst is the notes with a due date, the earliest first; those of one day stay in the order given.
+func dueFirst(all []*note) []*note {
+	var notes []*note
+	for _, n := range all {
+		if n.Due != "" {
+			notes = append(notes, n)
+		}
+	}
+	slices.SortStableFunc(notes, func(a, b *note) int { return cmp.Compare(a.Due, b.Due) })
+	return notes
+}
+
+// undue takes a note's due date off, ticked in Due, if it's still the date that page had (was).
+func (w *web) undue(rw http.ResponseWriter, r *http.Request) {
+	p, ok := formNote(rw, r)
+	if !ok {
+		return
+	}
+	was := r.FormValue("was")
+	err := w.v.change(p, "", func(s string) (string, error) {
+		front, _ := splitFront(s)
+		if d := parseFront(front).due; d == "" || d != was {
+			return s, errConflict
+		}
+		return setFront(s, "due", ""), nil
+	})
+	to := localPath(cmp.Or(r.PostFormValue("back"), "/due"))
+	switch {
+	case err == nil:
+		http.Redirect(rw, r, withQuery(to, "did", "undue"), http.StatusSeeOther)
+	case errors.Is(err, errConflict), errors.Is(err, errNotFound):
+		http.Redirect(rw, r, withQuery(to, "did", "conflict"), http.StatusSeeOther)
+	default:
+		w.fail(rw, err)
+	}
 }
 
 // trash lists the notes in the Trash, the last removed first, with how long each stays.
@@ -1288,7 +1442,7 @@ func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 
 // settingsPage is what Settings shows.
 func (w *web) settingsPage(r *http.Request) (page, error) {
-	p := page{Title: "Settings", Path: "/settings", List: listView(r), Settings: true, Here: r.URL.RequestURI(), Back: "/"}
+	p := page{Title: "Settings", Path: "/settings", List: listView(r), ByTitle: byTitle(r), Settings: true, Here: r.URL.RequestURI(), Back: "/"}
 	if r.URL.Query().Has("back") {
 		p.Back = localPath(r.URL.Query().Get("back"))
 	}
@@ -1388,6 +1542,19 @@ func (w *web) setView(rw http.ResponseWriter, r *http.Request) {
 	http.Redirect(rw, r, toSettings(r), http.StatusSeeOther)
 }
 
+func (w *web) setSort(rw http.ResponseWriter, r *http.Request) {
+	switch r.FormValue("sort") {
+	case "title":
+		w.setChoice(rw, r, "sort", "title")
+	case "date":
+		w.setChoice(rw, r, "sort", "")
+	default:
+		http.Error(rw, "Bad form.", http.StatusBadRequest)
+		return
+	}
+	http.Redirect(rw, r, toSettings(r), http.StatusSeeOther)
+}
+
 func toSettings(r *http.Request) string {
 	if r.Form.Has("back") {
 		return back(r)
@@ -1398,6 +1565,12 @@ func toSettings(r *http.Request) string {
 func listView(r *http.Request) bool {
 	c, err := r.Cookie("view")
 	return err == nil && c.Value == "list"
+}
+
+// byTitle is the browser's Sort choice: true to have the lists by title, false for the last edited first.
+func byTitle(r *http.Request) bool {
+	c, err := r.Cookie("sort")
+	return err == nil && c.Value == "title"
 }
 
 func (w *web) setChoice(rw http.ResponseWriter, r *http.Request, name, value string) {

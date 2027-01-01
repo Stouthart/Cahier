@@ -1,8 +1,26 @@
-<!-- 1.2 - Copyright (C) 2026 Stouthart. MIT License. -->
+<!-- 1.3 - Copyright (C) 2026 Stouthart. MIT License. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.3 - January 2027
+
+- **Due:** a note can have a due date, set in its editor beside its notebook, and kept in its file as `due: 2027-01-15`. Due, right before Todo, lists those notes by date, under Overdue, Today, Next 7 days and Later; a tap on a note's box takes the date off, and the note stays. A note's card and its page say when it's due, in red once that day has passed.
+- **Sort:** the lists go by date, the last edited first, or by title, A to Z, from a Sort button beside View, or on a phone in Settings; each browser keeps its own choice. In All the pinned notes stay first.
+- **Undo and Redo** in the editor's bar, first, so they're in sight on a phone too.
+- **Attach a file:** a paperclip beside Picture puts a PDF or other attachment up to 20 MB in the note, as a drop or a paste did already; on a phone there was no way to. Markdown files belong in a notebook as notes. Share sends a note's PDFs along with its pictures.
+- **The on-screen keyboard** no longer pushes the header and the editor's bar out of view in Android browsers, and the line you type stays clear of them.
+- **A note's title and notebook**, with the due date, are one row above the text in the editor instead of a card below it; on a phone the card stays below. Saving it with nothing changed no longer says *Renamed*.
+- **Due dates for Claude:** Claude sees a note's due date, lists the notes that have one, the earliest first, and sets a date or takes it off.
+- **Moving a note changes its links alone,** reference links (`[name]: address`), pictures and links in HTML, files with parentheses in their name and addresses with a query (`plan.png?v=2`) among them: the same address in code, in a comment, in an HTML example, escaped or in its front matter stays as it is. A note that links to itself (`Guide.md#overview`, or `Guide#overview` in HTML) still does once it's renamed. A move that can't be written leaves the note where it was, under its own name.
+- **Another program in the notes folder** can make a file at the same moment as Cahier: a move, a Restore, a new note or an attachment never takes the place of that file, on a drive that can move a file in one step only if its new name is free (ext4 and APFS can; on another, Cahier looks just before it moves). Where a move can't go back because its old name is taken, both notes are kept, and Cahier says where yours is.
+- **More links open:** a picture, file or note with a query (`plan.png?v=2`), for Claude too, and a link in HTML to a note by its file name (`<a href="Budget.md">`). The page, a move and Claude find what a link leads to in the same way.
+- **A file with `%` or parentheses in its name** opens from the note, and still does once the note has moved. A Markdown file is refused as an attachment, which couldn't be opened.
+- **Remove says what goes along:** a notebook's pictures and files go to the Trash with it. Where the Trash can't be read, Remove says so, and the saves go on.
+- **Share closed without sharing** leaves a heading named *Shared* on the page.
+
+Upgrading from 1.2: nothing to do.
 
 ## 1.2 - December 2026
 

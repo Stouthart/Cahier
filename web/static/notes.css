@@ -177,7 +177,20 @@
 
 .tasks .tick { margin: 1px 0 0; }
 
-/* The editor's menus, the palette's in the header (#colors) and Table's in a table (#table-menu): drawn as the Style
+/* Due: a card per stretch of time, a note a row: its box, its title, and under that its notebook and its date. */
+.dues .tasks { gap: 12px; }
+
+.dues .tasks div { min-width: 0; }
+
+@media (hover: hover) {
+  .dues .tasks a:hover { color: var(--accent-text); }
+}
+
+/* A date that has passed, on a card, a note's page and Due. */
+.late { color: var(--warning); }
+
+/* The editor's menus, the palette's in the header (#colors) and Table's in a table (#table-menu), and the lists' Sort
+   (#sort): drawn as the Style
    box's list (.pick, base-select), the browser's popover over the page: a card of 44px rows under hairlines, a gap
    under its button, its right edge with the button's (its left, where that would leave the screen); the chosen row's
    name in the accent, a delete in the warning color. Where the browser can't place it by its button, in the middle of
@@ -216,8 +229,10 @@
 
 @supports (anchor-name: --a) {
   .paint { anchor-name: --paint; }
+  .sorter { anchor-name: --sort; }
   .tools [data-do="table"] { anchor-name: --table; }
   #colors { position-anchor: --paint; }
+  #sort { position-anchor: --sort; }
   #table-menu { position-anchor: --table; }
   .drop {
     inset: auto;
@@ -225,7 +240,7 @@
     position-try-fallbacks: flip-inline;
     margin: var(--gap) 0; /* the height left under the button, less a gap at the foot: beyond it its rows scroll */
   }
-  #colors { margin-top: calc(10px + 1px + var(--gap)); } /* under the header's 10px and line, a gap: as the Lists menu */
+  :is(#colors, #sort) { margin-top: calc(10px + 1px + var(--gap)); } /* under the header's 10px and line, a gap: as the Lists menu */
 }
 
 /* A color's row: its name after a dot in it, as its card is tinted; None's dot crossed out. */
@@ -251,10 +266,10 @@
    corners clip the parts (clip, not hidden: the bar still sticks under the header). */
 .section.editor { padding: 0; border: 0; overflow: clip; }
 
-/* The text's room: at least what's left of the window under the header once the bar and the Note card below are in
-   sight too (the bar 66px, the Note card 268px, a gap of 16px above, between and below each), so a new note shows
-   all of it; never less than 12rem, on a low window. More text makes it longer. */
-.editor { --room: max(12rem, calc(100dvh - var(--head) - var(--chips) - 382px)); }
+/* The text's room: at least what's left of the window under the header once the bar and the Note card are in sight
+   too (--rest: the bar 66px, the Note card 268px below the text or 99px as a row above it, the gaps above, between
+   and below), so a new note shows all of it; never less than 12rem, on a low window. More text makes it longer. */
+.editor { --rest: 382px; --room: max(12rem, calc(100dvh - var(--head) - var(--chips) - var(--rest))); }
 
 .editor > :is(.tools, .rich, .cm-editor, textarea, .save) { border: 1px solid transparent; border-block-width: 0 1px; }
 
@@ -303,6 +318,13 @@
 
 .tools .strip > * { flex: none; }
 
+/* Beside the sidebar with two cards across, the card is 648px: its buttons narrower there, so all of them are in sight. */
+@container (min-width: 1029px) and (max-width: 1360.98px) { .tools .icon { width: 32px; } }
+
+/* Undo and Redo while there's nothing to undo or redo: dimmed, not disabled, as a tap on a disabled button would take
+   the focus from the text, and the phone's keyboard with it. */
+.tools [aria-disabled="true"] { opacity: .4; }
+
 /* The Style box, as small as its longest name (Code block) lets it be: the tabs' 14px and their 16px chevron, less
    room at either end than a form's box; on iOS 16px, which it zooms in under, and room for it. */
 .tools .kind select { width: 120px; padding: 0 32px 0 12px; font-size: 14px; }
@@ -329,6 +351,27 @@
 
 /* The bar's rows clip what's outside them, as they scroll sideways: the keyboard's ring goes inside its button. */
 .tools .strip :focus-visible { outline-offset: -2px; }
+
+/* What's typed or tapped scrolls clear of the header and the bar over the text: 66px, as in --room. */
+html:has(.editor.live) { scroll-padding-top: calc(var(--head) + 66px + var(--gap)); }
+
+/* The Note card: where it has the room, one row above the text that scrolls off with it, as the bar stays; its name is
+   then for a screen reader alone. On a phone it's below the text, which is what one comes for there, its notebook
+   and due date side by side, so a new note still shows all of the card. */
+.fields { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 12px; }
+
+@container (max-width: 639.98px) {
+  #about { order: 1; margin-top: calc(var(--gap) - 8px); }
+  #about + .editor { margin-top: 0; } /* first in sight: the gap between the cards is the Note card's */
+}
+
+@container (min-width: 640px) {
+  #about h2 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #about .stack { grid-template-columns: minmax(0, 1fr) 160px 150px auto; align-items: end; }
+  #about .stack > .pill { margin: 0; }
+  #about .fields { display: contents; }
+  .editor { --rest: 213px; }
+}
 
 /* The rich editor: the note page's text (.doc) where it's typed, with what ProseMirror needs of its own. */
 .editor .rich { display: flow-root; min-height: var(--room); padding: var(--gap); outline: none; caret-color: var(--accent-text); }

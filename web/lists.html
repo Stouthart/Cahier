@@ -18,6 +18,26 @@
 {{template "pager" .}}
 {{template "bottom" .}}{{end}}
 
+{{/* Due: the notes with a due date, in a card each for Overdue (in red), Today, Next 7 days and Later; a tap on a
+   note's box takes its date off, and the note leaves the list. Its title leads to it. */}}
+{{define "due"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<h1 class="saved">{{template "trail" .}}<span class="title">Due</span>{{with .Count}}<span class="count">{{num .}} {{if eq . 1}}note{{else}}notes{{end}}</span>{{end}}</h1></div>
+{{template "actions" .}}
+{{template "chips" .}}
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+{{template "notes" .}}<form id="undue" method="post" action="/due" hidden><input type="hidden" name="back" value="{{.Here}}"></form>
+{{range .Dues}}<section class="section dues">
+<h2{{if .Late}} class="late"{{end}}>{{.Name}}</h2>
+<ul class="tasks">{{range .Notes}}<li><button class="tick" form="undue" formaction="/due?was={{.Date}}" name="note" value="{{.Key}}" aria-pressed="false" title="Done: takes the due date off" aria-label="Done: {{.Title}}"></button><div><a href="{{.Addr}}?back={{$.Here}}">{{.Title}}</a><p class="meta">{{with .Where}}{{.}} · {{end}}{{if .Late}}<span class="late">{{.Due}}</span>{{else}}{{.Due}}{{end}}{{with .Open}} · {{.}} open{{end}}</p></div></li>
+{{end}}</ul>
+</section>
+{{else}}<p class="empty">No note has a due date. Set one in a note's editor, beside its notebook.</p>
+{{end}}</main>
+{{template "pager" .}}
+{{template "bottom" .}}{{end}}
+
 {{/* Trash: the notes removed in the last 30 days, the last first, each with Restore and Delete, in one card with the
    page's ground between its rows, as a folder's feeds in Courant; how long it stays right after its title. */}}
 {{define "trash"}}{{template "top" .}}
@@ -65,6 +85,7 @@
 <h2>Add a notebook</h2>
 <form class="inline" method="post" action="/notebooks/add"><span class="inline grow"><input type="text" name="name" maxlength="120" placeholder="Name" aria-label="Notebook name" required></span><button class="pill primary">Add</button></form>
 </section>
+{{if .CanRemove}}<p class="meta intro">Remove also moves the notebook's pictures and files to the Trash.</p>{{end}}
 {{range .Books}}<details class="group" id="book-{{.Dir}}" name="books"{{if eq .Dir $.Query}} open{{end}}>
 <summary><span class="gname">{{.Name}}</span><span class="meta">{{num .Count}} {{if eq .Count 1}}note{{else}}notes{{end}}{{with .Sections}} · {{len .}} {{if eq (len .) 1}}section{{else}}sections{{end}}{{end}}</span>{{template "i-expand"}}</summary>
 {{range .Sections}}<div class="row">

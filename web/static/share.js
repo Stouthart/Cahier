@@ -1,7 +1,7 @@
 /* Share on a note's card (left of the pin; on a touch screen it comes with the swipe, above the pin on a card, left of
    it in the list) and in a note's header: the system's share sheet, with Mail among its choices. The note goes as plain text,
-   with the pictures kept in Cahier attached, each under its own name; a picture from another site goes by its
-   address. Where the browser can't share files, Share stays hidden: a mail without its pictures is not offered.
+   with the pictures and PDFs kept in Cahier attached, each under its own name; a picture from another site goes by
+   its address. Where the browser can't share files, Share stays hidden: a mail without its pictures is not offered.
 
    Safari opens the sheet only straight from the tap, with no wait in between, so a card has its note ready before:
    once the pointer rests on it a moment, once it's swiped, or once its Share has the keyboard's focus; a note's page
@@ -25,7 +25,8 @@
 
   // The note as plain text: a paragraph a block, lists with their bullets, numbers and checkboxes, a quote's lines
   // after "> ", a table's cells between " | ", a link's address after its words, a picture as picture() names it.
-  const plain = (doc, picture) => {
+  // A linked PDF that couldn't be attached says so (missing).
+  const plain = (doc, picture, missing) => {
     const out = [];
     const inline = (el) => [...el.childNodes].map(piece).join("");
     const piece = (n) => {
@@ -45,7 +46,8 @@
           const words = inline(n);
           const href = n.getAttribute("href") || "";
           const shown = href.replace(/^mailto:/i, "");
-          return /^(https?|mailto):/i.test(href) && words.trim() !== shown ? `${words} (${shown})` : words;
+          if (/^(https?|mailto):/i.test(href) && words.trim() !== shown) return `${words} (${shown})`;
+          return missing(n) ? `${words} (not attached)` : words;
         }
         default:
           return inline(n);
@@ -91,7 +93,7 @@
     return out.join("\n\n") + "\n";
   };
 
-  // A note's page, and its pictures as files: what the sheet gets.
+  // A note's page, and its pictures and PDFs as files: what the sheet gets.
   const load = async (addr) => {
     let page = document;
     let base = location.href;
@@ -103,12 +105,24 @@
     }
     const doc = page.querySelector("article.doc");
     if (!doc) throw new Error(`${addr}: no note`);
-    const at = (img) => new URL(img.getAttribute("src") || "", base);
+    const at = (el) => {
+      const u = new URL(el.getAttribute(el.tagName === "A" ? "href" : "src") || "", base);
+      u.hash = ""; // #page=2: the same file
+      return u;
+    };
     const own = (img) => at(img).origin === location.origin;
-    const fileName = (img) => decodeURIComponent(at(img).pathname.split("/").pop() || "picture");
+    const pdf = (a) => {
+      try {
+        return own(a) && /^\/file\/.*\.pdf$/i.test(at(a).pathname);
+      } catch {
+        return false; // no address at all
+      }
+    };
+    const fileName = (el) => decodeURIComponent(at(el).pathname.split("/").pop() || "picture");
     const title = (page.querySelector("h1 .title") || {}).textContent || "";
-    const attached = new Map(); // a picture's address: its file, or null where it couldn't be attached
+    const attached = new Map(); // a picture's or PDF's address: its file, or null where it couldn't be attached
     for (const img of doc.querySelectorAll("img")) if (own(img)) attached.set(at(img).href, img);
+    for (const a of doc.querySelectorAll("a[href]")) if (pdf(a)) attached.set(at(a).href, a);
     await Promise.all(
       [...attached].map(([href, img]) =>
         fetch(href, { credentials: "same-origin" })
@@ -122,7 +136,7 @@
       !own(img) ? `${img.alt || "picture"}: ${img.getAttribute("src")}`
       : attached.get(at(img).href) ? fileName(img)
       : `${fileName(img)}: not attached`;
-    const text = plain(doc, picture);
+    const text = plain(doc, picture, (a) => pdf(a) && !attached.get(at(a).href));
     const files = [...attached.values()].filter(Boolean);
     const whole = files.length === attached.size;
     return { whole, data: files.length ? { title, text, files } : { title, text } };
@@ -139,7 +153,7 @@
           ({ whole, data }) => {
             ready.delete(addr); // to the end: the newest
             ready.set(addr, data);
-            if (!whole) loading.delete(addr); // a picture is missing: read again on the next look, this one kept till then
+            if (!whole) loading.delete(addr); // a file is missing: read again on the next look, this one kept till then
             for (const old of ready.keys()) {
               if (ready.size <= keep) break;
               ready.delete(old);
@@ -161,7 +175,8 @@
     if (e.persisted) loading.clear(), ready.clear();
   });
 
-  const said = () => document.getElementById("shared")?.remove(); // the sheet came: what was said is done
+  let notice;
+  const said = () => { notice?.remove(); notice = null; };
 
   // A line at the top, as the pages' own (layout.html's "notes"): a list's row above its cards, a note's in its main.
   const say = (words, wrong) => {
@@ -179,7 +194,7 @@
       at.append(p);
       main.before(at);
     } else main.prepend(p);
-    at.id = "shared";
+    notice = at;
   };
 
   // One sheet at a time: a tap while one is open, or on its way, is let go (the browser would refuse a second); and
@@ -195,7 +210,7 @@
         if (e.name === "AbortError") return said(); // the sheet closed without sharing
         console.warn("Share:", e);
         if (waited && e.name === "NotAllowedError") say("Share is ready now: tap it again.");
-        else say(data.files ? "The browser wouldn't share this note with its pictures." : "The browser wouldn't share this note.", true);
+        else say(data.files ? "The browser wouldn't share this note with its files." : "The browser wouldn't share this note.", true);
       })
       .finally(() => (sharing = false));
   };

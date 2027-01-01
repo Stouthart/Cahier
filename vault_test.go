@@ -3,9 +3,12 @@ package main
 import (
 	"errors"
 	"io"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -424,6 +427,185 @@ func TestRemoveDirKeepsFiles(t *testing.T) {
 	}
 	if err := v.removeDir("Pics"); err != nil {
 		t.Errorf("a notebook with pictures alone: %v", err)
+	}
+}
+
+func TestMoveKeepsLiteralLinks(t *testing.T) {
+	const link = "[budget](Budget.md)"
+	literals := "---\nexample: " + link + "\n---\n`" + link + "`\n\n```\n" + link + "\n```\n\n    " + link + "\n\n"
+	v := newTestVault(t, "Work/Guide.md", literals+link, "Work/Budget.md", "figures")
+	to, err := v.relocate("Work/Guide.md", "Inbox", "Guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, v, to); got != literals+"[budget](../Work/Budget.md)" {
+		t.Errorf("moving the guide altered its examples or missed its link:\n%s", got)
+	}
+}
+
+func TestMoveKeepsReadableSize(t *testing.T) {
+	const link = "![pic](attachments/p.png)\n"
+	body := link + strings.Repeat("a", maxNote-len(link))
+	v := newTestVault(t, "Work/Plan.md", body, "Work/attachments/p.png", "pic")
+	if _, err := v.relocate("Work/Plan.md", "Inbox", "New"); err == nil ||
+		v.get("Inbox/New.md") != nil || mustRead(t, v, "Work/Plan.md") != body {
+		t.Error("the longer link left a note too large to read")
+	}
+	if v.exists("Inbox") {
+		t.Error("something moved before the size was known")
+	}
+}
+
+// TestMoveKeepsNewFile: another program changes a note as it's moved, and writes a new one under its old name: the move
+// fails, and both are kept.
+func TestMoveKeepsNewFile(t *testing.T) {
+	const text = "[b](Budget.md)\n"
+	for range 50 {
+		v := newTestVault(t, "Work/Guide.md", text, "Work/Budget.md", "b", "Home/Keep.md", "k")
+		old, moved := filepath.Join(v.dir, "Work/Guide.md"), filepath.Join(v.dir, "Home/Guide.md")
+		done := make(chan bool)
+		stop := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if f, err := os.OpenFile(moved, os.O_WRONLY|os.O_APPEND, 0); err == nil {
+					os.WriteFile(old, []byte("new text"), 0o600)
+					f.WriteString("more")
+					f.Close()
+					return
+				}
+			}
+		}()
+		_, err := v.relocate("Work/Guide.md", "Home", "Guide")
+		close(stop)
+		<-done
+		if err == nil { // the other program came too late
+			continue
+		}
+		if got := mustRead(t, v, "Work/Guide.md"); got != "new text" {
+			t.Errorf("the new note is now %q", got)
+		}
+		if got, _ := os.ReadFile(moved); string(got) != text+"more" {
+			t.Errorf("the moved note is now %q", got)
+		}
+		if v.get("Work/Guide.md") == nil || v.get("Home/Guide.md") == nil {
+			t.Error("not both are in the lists")
+		}
+		if ve := vaultError(""); !errors.As(err, &ve) || !strings.Contains(ve.Error(), "“Home/Guide”") {
+			t.Errorf("it says %v", err)
+		}
+		return
+	}
+	t.Skip("the other program never came in time")
+}
+
+// TestNoFileReplaced: another program makes notes of the same names at the same moment as Cahier makes, moves, and
+// restores them: every text is still there.
+func TestNoFileReplaced(t *testing.T) {
+	const n = 40
+	v := newTestVault(t, "Work/Keep.md", "k")
+	texts := map[string]bool{}
+	for i := range n {
+		id := strconv.Itoa(i)
+		if _, err := v.create("Work", "trashed"+id, "restored "+id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.toTrash("Work/trashed" + id + ".md"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := v.create("Home", "moved"+id, "moved "+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var at atomic.Int64 // the number Cahier is at
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range n {
+			for at.Load() < int64(i) {
+			}
+			for _, name := range []string{"made", "trashed", "moved"} {
+				p := filepath.Join(v.dir, "Work", name+strconv.Itoa(i)+".md")
+				if f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil {
+					f.WriteString("other " + name + strconv.Itoa(i))
+					f.Close()
+					texts["other "+name+strconv.Itoa(i)] = true
+				}
+			}
+		}
+	}()
+	for i := range n {
+		id := strconv.Itoa(i)
+		at.Store(int64(i))
+		if _, err := v.restore("Work/trashed" + id + ".md"); err != nil {
+			t.Error(err)
+		}
+		if _, err := v.create("Work", "made"+id, "made "+id); err != nil {
+			t.Error(err)
+		}
+		if _, err := v.relocate("Home/moved"+id+".md", "Work", "moved"+id); err != nil && !errors.Is(err, errExists) {
+			t.Error(err)
+		}
+	}
+	<-done
+	for i := range n {
+		id := strconv.Itoa(i)
+		texts["restored "+id], texts["made "+id], texts["moved "+id] = true, true, true
+	}
+	filepath.WalkDir(v.dir, func(p string, d fs.DirEntry, _ error) error {
+		if !d.IsDir() {
+			b, _ := os.ReadFile(p)
+			delete(texts, string(b))
+		}
+		return nil
+	})
+	if len(texts) > 0 {
+		t.Errorf("%d texts are gone: %.300s", len(texts), slices.Collect(maps.Keys(texts)))
+	}
+}
+
+// TestMoveNew: a move onto a file leaves both as they were.
+func TestMoveNew(t *testing.T) {
+	v := newTestVault(t, "Work/A.md", "a", "Home/A.md", "other", "Home/B.md", "b")
+	if err := v.moveNew("Work/A.md", "Home/A.md"); !errors.Is(err, errExists) {
+		t.Errorf("onto a note: %v", err)
+	}
+	if mustRead(t, v, "Work/A.md") != "a" || mustRead(t, v, "Home/A.md") != "other" {
+		t.Error("one of the notes changed")
+	}
+	if err := v.moveNew("Work/A.md", "Top.md"); err != nil || mustRead(t, v, "Top.md") != "a" || v.exists("Work/A.md") {
+		t.Errorf("to a free name: %v", err)
+	}
+	if err := v.moveNew("Work/None.md", "Home/None.md"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a note that isn't there: %v", err)
+	}
+}
+
+func TestRemoveDirTrashError(t *testing.T) {
+	v := newTestVault(t, "Old/attachments/pic.png", "pic", removed, "not a directory")
+	// Repair the fixture after a short wait so a regression fails rather than hanging the suite.
+	timer := time.AfterFunc(2*time.Second, func() { os.Remove(filepath.Join(v.dir, removed)) })
+	defer timer.Stop()
+	if err := v.removeDir("Old"); err == nil {
+		t.Fatal("the notebook was removed despite the storage error")
+	}
+	if got := mustRead(t, v, "Old/attachments/pic.png"); got != "pic" {
+		t.Error("the original notebook changed")
+	}
+}
+
+func TestMarkdownAttachment(t *testing.T) {
+	v := newTestVault(t, "Work/Plan.md", "body")
+	if _, err := v.attach("Work/Plan.md", "Other.md", strings.NewReader("another note")); err == nil {
+		t.Error("upload accepted a file it can't link to")
+	}
+	if _, err := v.root.Lstat("Work/attachments/Other.md"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the rejected upload left a file: %v", err)
 	}
 }
 

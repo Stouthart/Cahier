@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
-	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -253,8 +252,9 @@ func hints(title string, readOnly, destructive, idempotent bool) map[string]any 
 var mcpTools = []tool{
 	{"list_notebooks", "List notebooks", "The notebooks and their sections, with how many notes each holds (its sections' included).",
 		schema(nil, map[string]any{}), hints("List notebooks", true, false, true)},
-	{"list_notes", "List notes", "Notes, the last edited first: all of them, or a notebook's (its sections' too), a tag's, or the pinned ones. Each with its path, title, notebook, when it was edited, tags, open checkboxes and the start of its text.",
+	{"list_notes", "List notes", "Notes, the last edited first: all of them, or a notebook's (its sections' too), a tag's, the pinned ones, or those with a due date. Each with its path, title, notebook, when it was edited, its due date, tags, open checkboxes and the start of its text.",
 		schema(nil, map[string]any{"notebook": notebookArg, "tag": str("Only notes with this tag (without #)."), "pinned": map[string]any{"type": "boolean", "description": "Only pinned notes."},
+			"due":   map[string]any{"type": "boolean", "description": "Only notes with a due date, the earliest first."},
 			"limit": limitArg, "offset": map[string]any{"type": "integer", "minimum": 0, "description": "How many to skip, for the next ones."}}),
 		hints("List notes", true, false, true)},
 	{"search_notes", "Search notes", "Notes with every word of the query in their title or text (any case); a word with # finds a tag. The last edited first.",
@@ -266,7 +266,7 @@ var mcpTools = []tool{
 		schema(nil, map[string]any{"notebook": notebookArg, "limit": limitArg,
 			"offset": map[string]any{"type": "integer", "minimum": 0, "description": "How many notes to skip, for the next ones."}}),
 		hints("List open tasks", true, false, true)},
-	{"read_note", "Read a note", "A note's Markdown text (without its front matter), its title, notebook, tags, color, whether it's pinned, its checkboxes by number, its pictures' and files' links, and its version for update_note or tick_task.",
+	{"read_note", "Read a note", "A note's Markdown text (without its front matter), its title, notebook, tags, color, due date, whether it's pinned, its checkboxes by number, its pictures' and files' links, and its version for update_note or tick_task.",
 		schema([]string{"note"}, map[string]any{"note": noteArg}), hints("Read a note", true, false, true)},
 	{"read_attachment", "Read a note's picture or file", "A picture (PNG, JPEG, GIF or WebP, up to 5 MB) or a text file, by its link from the note, such as attachments/plan.png.",
 		schema([]string{"note", "file"}, map[string]any{"note": noteArg, "file": str("The link to it from the note, as the note has it.")}), hints("Read a note's picture or file", true, false, true)},
@@ -290,10 +290,11 @@ var mcpTools = []tool{
 	{"move_note", "Rename or move a note", "Gives a note another title, or moves it to another notebook that exists, or both; its links to pictures and notes keep working. Gives its new path.",
 		schema([]string{"note"}, map[string]any{"note": noteArg, "title": str("The new title."), "notebook": notebookArg}),
 		hints("Rename or move a note", false, false, true)},
-	{"set_note", "Pin or color a note", "Pins a note or unpins it, and gives it a color or none.",
+	{"set_note", "Pin, color or date a note", "Pins a note or unpins it, gives it a color or none, and sets its due date or takes it off.",
 		schema([]string{"note"}, map[string]any{"note": noteArg, "pinned": map[string]any{"type": "boolean"},
-			"color": map[string]any{"type": "string", "enum": append([]string{"none"}, colors...)}}),
-		hints("Pin or color a note", false, false, true)},
+			"color": map[string]any{"type": "string", "enum": append([]string{"none"}, colors...)},
+			"due":   str("The day it's due, as 2027-01-15, or none to take the date off.")}),
+		hints("Pin, color or date a note", false, false, true)},
 	{"tag_note", "Tag a note", "Adds tags to a note's front matter, or takes them out. A tag is a letter or _ first, then letters, digits, _ - /; written without #. A tag written as #word in the text stays until the text changes.",
 		schema([]string{"note"}, map[string]any{"note": noteArg, "add": tagsArg, "remove": tagsArg}),
 		hints("Tag a note", false, false, true)},
@@ -357,6 +358,7 @@ type noteRow struct {
 	Title    string   `json:"title"`
 	Notebook string   `json:"notebook,omitempty"`
 	Edited   string   `json:"edited"`
+	Due      string   `json:"due,omitempty"`
 	Pinned   bool     `json:"pinned,omitempty"`
 	Color    string   `json:"color,omitempty"`
 	Tags     []string `json:"tags,omitempty"`
@@ -366,7 +368,7 @@ type noteRow struct {
 }
 
 func row(n *note) noteRow {
-	r := noteRow{Note: keyOf(n.Path), Title: n.Title, Notebook: n.Dir, Edited: n.Mod.Format(time.RFC3339),
+	r := noteRow{Note: keyOf(n.Path), Title: n.Title, Notebook: n.Dir, Edited: n.Mod.Format(time.RFC3339), Due: n.Due,
 		Pinned: n.Pinned, Color: n.Color, Tags: n.Tags, Excerpt: n.Excerpt, TooLarge: n.Big}
 	for _, t := range n.Tasks {
 		if !t.Done {
@@ -411,6 +413,7 @@ func (w *web) toolList(raw json.RawMessage) (any, error) {
 		Notebook *string `json:"notebook"`
 		Tag      string  `json:"tag"`
 		Pinned   bool    `json:"pinned"`
+		Due      bool    `json:"due"`
 		Limit    int     `json:"limit"`
 		Offset   int     `json:"offset"`
 	}
@@ -431,6 +434,9 @@ func (w *web) toolList(raw json.RawMessage) (any, error) {
 			continue
 		}
 		out = append(out, n)
+	}
+	if a.Due {
+		out = dueFirst(out)
 	}
 	return rows(out, a.Offset, a.Limit), nil
 }
@@ -480,16 +486,16 @@ func (w *web) toolTags(raw json.RawMessage) (any, error) {
 	return map[string]any{"tags": out}, nil
 }
 
-// links are the addresses of a note's pictures and files in its text: the (address) of a link that leads to a file in
-// the vault, not to another note or another site.
-func links(body string) []string {
+// links are the addresses of the pictures and files in the text of a note in dir: the (address) of a link that leads
+// to a file in the vault, not to another note or another site.
+func links(body, dir string, exists func(string) bool) []string {
 	var out []string
-	for _, m := range linkDest.FindAllStringSubmatch(body, -1) {
-		dest := strings.Trim(cmp.Or(m[1], m[2]), "<>")
-		if !relative(dest) || strings.HasSuffix(strings.ToLower(strings.SplitN(dest, "#", 2)[0]), ".md") {
+	for _, a := range slices.Concat(addresses(body, linkStart), addresses(body, attrStart)) {
+		dest := strings.Trim(body[a.lo:a.hi], "<>")
+		if !relative(dest) || slices.Contains(out, dest) {
 			continue
 		}
-		if !slices.Contains(out, dest) {
+		if full, _, _ := target(dir, plainDest(dest), exists); !strings.EqualFold(path.Ext(full), ".md") {
 			out = append(out, dest)
 		}
 	}
@@ -516,7 +522,7 @@ func (w *web) toolRead(raw json.RawMessage) (any, error) {
 	}
 	// One read for all of it, so the text, its version and its checkboxes' numbers are of the same file.
 	now := &note{Path: n.Path, Dir: n.Dir, Title: n.Title}
-	describe(now, b)
+	describe(now, b, w.v.exists)
 	_, body := splitFront(string(b))
 	type taskRow struct {
 		Task int    `json:"task"`
@@ -529,7 +535,7 @@ func (w *web) toolRead(raw json.RawMessage) (any, error) {
 	}
 	return map[string]any{
 		"note": keyOf(n.Path), "title": n.Title, "notebook": n.Dir, "edited": n.Mod.Format(time.RFC3339),
-		"pinned": now.Pinned, "color": now.Color, "tags": now.Tags, "tasks": tasks, "attachments": links(body),
+		"pinned": now.Pinned, "color": now.Color, "due": now.Due, "tags": now.Tags, "tasks": tasks, "attachments": links(body, n.Dir, w.v.exists),
 		"version": now.BodyVer, "markdown": body,
 	}, nil
 }
@@ -554,12 +560,15 @@ func (w *web) toolAttachment(raw json.RawMessage) (any, error) {
 	if !relative(dest) {
 		return nil, toolError("That's not a link to a file of the note's: give the link as the note has it.")
 	}
-	rawPath, _, _ := strings.Cut(dest, "#")
-	name, err := url.PathUnescape(rawPath)
-	if err != nil || name == "" || strings.HasPrefix(name, "/") || strings.HasPrefix(name, `\`) {
-		return nil, toolError("That link doesn't name a file.")
+	p, _, ok := target(n.Dir, plainDest(dest), w.v.exists) // the link as the note has it
+	if !ok {
+		if q, _, ok := target(n.Dir, dest, w.v.exists); ok { // or as it reads
+			p = q
+		}
 	}
-	p := path.Join(n.Dir, name)
+	if p == "" {
+		return nil, toolError("There's no file " + dest + " beside that note.")
+	}
 	ext := strings.ToLower(path.Ext(p))
 	mime, isPicture := pictureTypes[ext]
 	if !isPicture && !slices.Contains(textTypes, ext) {
@@ -859,7 +868,7 @@ func (w *web) toolTick(raw json.RawMessage) (any, error) {
 			return "", errConflict
 		}
 		now := &note{Path: n.Path, Dir: n.Dir, Title: n.Title}
-		describe(now, []byte(s))
+		describe(now, []byte(s), w.v.exists)
 		if *a.Task < 0 || *a.Task >= len(now.Tasks) {
 			return "", toolError(fmt.Sprintf("That note has %d checkboxes, numbered from 0.", len(now.Tasks)))
 		}
@@ -918,6 +927,7 @@ func (w *web) toolSet(raw json.RawMessage) (any, error) {
 		Note   string  `json:"note"`
 		Pinned *bool   `json:"pinned"`
 		Color  *string `json:"color"`
+		Due    *string `json:"due"`
 	}
 	if err := args(raw, &a); err != nil {
 		return nil, err
@@ -936,8 +946,18 @@ func (w *web) toolSet(raw json.RawMessage) (any, error) {
 			return nil, toolError("A color is one of none, " + strings.Join(colors, ", ") + ".")
 		}
 	}
-	if a.Pinned == nil && a.Color == nil {
-		return nil, toolError("set_note needs pinned, color, or both.")
+	due := ""
+	if a.Due != nil {
+		due = strings.TrimSpace(*a.Due)
+		if strings.EqualFold(due, "none") {
+			due = ""
+		}
+		if due != "" && dueDate(due) != due {
+			return nil, toolError("A due date is a day, written as 2027-01-15, or none.")
+		}
+	}
+	if a.Pinned == nil && a.Color == nil && a.Due == nil {
+		return nil, toolError("set_note needs pinned, color or due.")
 	}
 	err = w.v.change(n.Path, "", func(s string) (string, error) {
 		if a.Pinned != nil {
@@ -945,6 +965,9 @@ func (w *web) toolSet(raw json.RawMessage) (any, error) {
 		}
 		if a.Color != nil {
 			s = setFront(s, "color", c)
+		}
+		if a.Due != nil {
+			s = setFront(s, "due", due)
 		}
 		return s, nil
 	})
@@ -956,7 +979,7 @@ func (w *web) toolSet(raw json.RawMessage) (any, error) {
 	if m == nil {
 		m = n
 	}
-	return map[string]any{"note": keyOf(n.Path), "pinned": m.Pinned, "color": m.Color}, nil
+	return map[string]any{"note": keyOf(n.Path), "pinned": m.Pinned, "color": m.Color, "due": m.Due}, nil
 }
 
 // cleanTags checks tags as a note's #tags are read (hashTags): a letter or _ first, then letters, digits, _ - /;

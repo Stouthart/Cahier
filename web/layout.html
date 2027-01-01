@@ -1,7 +1,9 @@
 {{/* The head both kinds of page share, the app's and the sign-in's: the theme's colors, the manifest, the icons and
-   the style sheets, Courant's own (style.css) and what notes add to it (notes.css). */}}
+   the style sheets, Courant's own (style.css) and what notes add to it (notes.css). An Android browser makes the page
+   shorter for the on-screen keyboard (interactive-widget), rather than push its top, the header and the editor's bar,
+   out of view. */}}
 {{define "head"}}<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 {{if eq .Theme "light"}}<meta name="color-scheme" content="light">
 <meta name="theme-color" content="#FFFFFF">
 {{else if eq .Theme "dark"}}<meta name="color-scheme" content="dark">
@@ -39,7 +41,7 @@
 
 {{/* The sidebar, as Courant's: the app's icon and name, the Notebooks card (All, the Inbox, each notebook with its
    count of notes, and under one with sections those, which its chevron shows or hides: a checkbox of its own, no
-   script), the Lists card (Pinned, Todo, the tags, Trash), and Settings at the foot with the version. */}}
+   script), the Lists card (the tags, Pinned, Due, Todo, Trash), and Settings at the foot with the version. */}}
 {{define "side"}}<aside class="side">
 <div class="side-head"><a class="brand" href="/" title="All · ⌃⌥H">{{template "mark" "side"}}Cahier</a></div>
 <div class="side-body">
@@ -59,13 +61,14 @@
 
 {{/* The Lists card's rows, in the sidebar and in the Lists tab's menu: first the tags (in the sidebar only: without it
    they're a tab of their own), under a row of their own that shows or hides them (a label for its checkbox, no page
-   of its own); Pinned, its pin green while it's open, as Courant's Favorites; Todo with the checkboxes not ticked;
-   and Trash. */}}
+   of its own); Pinned, its pin green while it's open, as Courant's Favorites; Due with the notes
+   that have a due date; Todo with the checkboxes not ticked; and Trash. */}}
 {{define "lists"}}{{$id := .ID}}{{$tags := .Tags}}{{with .P}}<nav class="list" aria-label="Lists">
 {{if and $tags .TagList}}<div class="node tags"><label class="row-label" for="tags-{{$id}}"><span class="art">{{template "i-tag"}}</span><span class="t">Tags</span><span class="n">{{num (len .TagList)}}</span></label><input class="fold" id="tags-{{$id}}" type="checkbox"{{if .Tags}} checked{{end}} aria-label="Tags: show or hide" aria-controls="tags-{{$id}}-list">
 <div class="sub" id="tags-{{$id}}-list">{{range .TagList}}<a{{if .On}} class="on" aria-current="page"{{end}} href="{{.Addr}}"><span class="t">#{{.Name}}</span><span class="n">{{num .Count}}</span></a>
 {{end}}</div></div>
 {{end}}<a class="favorites{{if .Pinned}} on{{end}}"{{if .Pinned}} aria-current="page"{{end}} href="/pinned"><span class="art">{{template "i-pin"}}</span><span class="t">Pinned</span>{{with .PinnedN}}<span class="n">{{num .}}</span>{{end}}</a>
+<a{{if .Due}} class="on" aria-current="page"{{end}} href="/due"><span class="art">{{template "i-due"}}</span><span class="t">Due</span>{{with .DueN}}<span class="n">{{num .}}</span>{{end}}</a>
 <a{{if .Todo}} class="on" aria-current="page"{{end}} href="/todo" title="Todo · ⌃⌥T"><span class="art">{{template "i-check"}}</span><span class="t">Todo</span>{{with .OpenN}}<span class="n">{{num .}}</span>{{end}}</a>
 <a{{if .Trash}} class="on" aria-current="page"{{end}} href="/trash"><span class="art">{{template "i-delete"}}</span><span class="t">Trash</span>{{with .TrashN}}<span class="n">{{num .}}</span>{{end}}</a>
 </nav>{{end}}{{end}}
@@ -91,27 +94,36 @@
 <a class="chip{{if .All}} on{{end}}"{{if .All}} aria-current="page"{{end}} href="/">All{{with .Total}}<span>{{num .}}</span>{{end}}</a>
 {{range .Books}}{{$on := or .On .Open}}<a class="chip{{if $on}} on{{end}}"{{if $on}} aria-current="{{if or $.N .Open}}true{{else}}page{{end}}"{{end}} href="{{.Addr}}">{{.Name}}{{with .Count}}<span>{{num .}}</span>{{end}}</a>
 {{end}}{{if .TagList}}<button class="chip tagged{{if .Tags}} on{{end}}"{{if .Tags}} aria-current="true"{{end}} popovertarget="tagged">Tags{{template "i-expand"}}</button>
-{{end}}{{$lists := or .Pinned .Todo .Trash}}<button class="chip saved{{if $lists}} on{{end}}"{{if $lists}} aria-current="true"{{end}} popovertarget="saved">Lists{{template "i-expand"}}</button>
+{{end}}{{$lists := or .Pinned .Todo .Due .Trash}}<button class="chip saved{{if $lists}} on{{end}}"{{if $lists}} aria-current="true"{{end}} popovertarget="saved">Lists{{template "i-expand"}}</button>
 </nav>
 <div class="menu phone" id="saved" popover>{{template "lists" (dict "P" . "ID" "menu" "Tags" false)}}</div>
 {{with .TagList}}<div class="menu phone" id="tagged" popover><nav class="list tag-list" aria-label="Tags">{{range .}}<a{{if .On}} class="on" aria-current="page"{{end}} href="{{.Addr}}"><span class="t">#{{.Name}}</span><span class="n">{{num .Count}}</span></a>
 {{end}}</nav></div>
 {{end}}{{end}}
 
-{{/* The header's buttons on the right that every list has: New note, Search with View in one capsule (View not on
-   Todo, whose task cards have no list view), and without the sidebar the gear; the keys J and K. */}}
+{{/* The header's buttons on the right that every list has: New note, Search with Sort and View in one capsule (the two
+   not on Todo and Due, whose cards have neither, nor on a phone, .wide: there Settings has them), and without the
+   sidebar the gear; the keys J and K. Sort opens a menu (the browser's popover, no script), which starts the list
+   again from its first page. */}}
 {{define "actions"}}<div class="actions">
 <form method="post" action="/new"><input type="hidden" name="folder" value="{{.NewIn}}"><button class="icon" accesskey="a" title="New note · ⌃⌥A" aria-label="New note">{{template "i-add"}}</button></form>
 <div class="capsule">{{if .Search}}<a class="icon on" href="{{.Back}}" accesskey="s" title="Close Search · ⌃⌥S" aria-label="Close Search">{{template "i-search"}}</a>{{else}}<a class="icon" href="/search?{{with .Folder}}folder={{.}}&amp;{{end}}back={{.Here}}" accesskey="s" title="Search · ⌃⌥S" aria-label="Search">{{template "i-search"}}</a>{{end}}
-{{if not .Todo}}<form class="wide" method="post" action="/settings/view"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" name="view" value="{{if .List}}cards{{else}}list{{end}}" accesskey="v" title="{{if .List}}Cards{{else}}List{{end}} · ⌃⌥V" aria-label="Show as {{if .List}}cards{{else}}a list{{end}}">{{if .List}}{{template "i-grid"}}{{else}}{{template "i-list"}}{{end}}</button></form>{{end}}</div>
-{{template "gear" .}}
+{{if not (or .Todo .Due)}}<button type="button" class="icon sorter wide" popovertarget="sort" title="Sort" aria-label="Sort">{{template "i-sort"}}</button><form class="wide" method="post" action="/settings/view"><input type="hidden" name="back" value="{{.Here}}"><button class="icon" name="view" value="{{if .List}}cards{{else}}list{{end}}" accesskey="v" title="{{if .List}}Cards{{else}}List{{end}} · ⌃⌥V" aria-label="Show as {{if .List}}cards{{else}}a list{{end}}">{{if .List}}{{template "i-grid"}}{{else}}{{template "i-list"}}{{end}}</button></form>{{end}}</div>
+{{if not (or .Todo .Due)}}<div class="drop" id="sort" popover><form method="post" action="/settings/sort"><input type="hidden" name="back" value="{{.Path}}"><button class="{{if not .ByTitle}}on{{end}}" name="sort" value="date" aria-pressed="{{not .ByTitle}}">{{template "i-recent"}}Date</button>
+<button class="{{if .ByTitle}}on{{end}}" name="sort" value="title" aria-pressed="{{.ByTitle}}">{{template "i-title"}}Title</button></form></div>
+{{end}}{{template "gear" .}}
 {{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}{{with .NextChip}}<a class="shortcut" href="{{.}}" accesskey="k" tabindex="-1">Next</a>{{end}}
 </div>{{end}}
 
 {{define "gear"}}<a class="icon phone" href="{{.SettingsLink}}" accesskey="," title="Settings · ⌃⌥," aria-label="Settings">{{template "i-settings"}}</a>{{end}}
 
+{{/* The pages either side: newer and older notes, or only before and after where the list isn't the last edited first
+   (by title, or by due date). */}}
+{{define "newer"}}{{if or .ByTitle .Due}}Previous{{else}}Newer{{end}}{{end}}
+{{define "older"}}{{if or .ByTitle .Due}}Next{{else}}Older{{end}}{{end}}
+
 {{define "pager"}}{{if or .Newer .Older}}<nav class="pager" id="pages" aria-label="Pages">
-{{with .Newer}}<a class="icon" href="{{.}}#pages" accesskey="p" title="Newer · ⌃⌥P" aria-label="Newer">{{template "i-prev"}}</a>{{else}}<span class="icon off"></span>{{end}}
+{{with .Newer}}<a class="icon" href="{{.}}#pages" accesskey="p" title="{{template "newer" $}} · ⌃⌥P" aria-label="{{template "newer" $}}">{{template "i-prev"}}</a>{{else}}<span class="icon off"></span>{{end}}
 <span class="meta">{{num .From}}–{{num .To}} of {{num .Count}}</span>
-{{with .Older}}<a class="icon" href="{{.}}" accesskey="n" title="Older · ⌃⌥N" aria-label="Older">{{template "i-next"}}</a>{{else}}<span class="icon off"></span>{{end}}
+{{with .Older}}<a class="icon" href="{{.}}" accesskey="n" title="{{template "older" $}} · ⌃⌥N" aria-label="{{template "older" $}}">{{template "i-next"}}</a>{{else}}<span class="icon off"></span>{{end}}
 </nav>{{end}}{{end}}

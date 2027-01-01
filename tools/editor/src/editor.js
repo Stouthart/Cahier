@@ -527,6 +527,7 @@ const keys = keymap({
 // ---- The bar ----
 
 const commands = {
+  undo, redo,
   strong: toggleMark(marks.strong), em: toggleMark(marks.em), strike: toggleMark(marks.strike), code: toggleMark(marks.code),
   link: () => openLink(),
   bullet: list("bullet"), ordered: list("ordered"), task: list("task"),
@@ -546,6 +547,10 @@ function showTools() {
     const b = tools.querySelector(`[data-do=${name}]`);
     if (b) { b.setAttribute("aria-pressed", String(on)); b.classList.toggle("on", on); }
   };
+  for (const [name, can] of [["undo", undo(st)], ["redo", redo(st)]]) { // dimmed while there's nothing to do
+    const b = tools.querySelector(`[data-do=${name}]`);
+    if (b) b.setAttribute("aria-disabled", String(!can));
+  }
   for (const m of ["strong", "em", "strike", "code"]) press(m, markActive(st, marks[m]));
   press("link", !!linkAround(st));
   const l = listAt(st), task = !!l && l.node.firstChild.attrs.checked != null;
@@ -573,11 +578,11 @@ function wireTools() {
       const what = b.dataset.do;
       if (mode !== "rich") return;
       if (what === "table" && b.popoverTargetElement) return; // its menu opens instead
-      if (what === "picture") { form.querySelector("#picture").click(); return; }
+      if (what === "picture" || what === "file") { form.querySelector("#" + what).click(); return; }
       const cmd = commands[what];
       if (!cmd) return;
       cmd(view.state, view.dispatch, view);
-      if (what !== "link") view.focus();
+      if (what !== "link" && what !== "undo" && what !== "redo") view.focus(); // those two leave the focus, and a phone's keyboard, as it is
     });
   }
   const toggle = document.getElementById("view");
@@ -624,10 +629,9 @@ function wireTools() {
       setTimeout(watch, 50);
     });
   }
-  const pic = form.querySelector("#picture");
-  if (pic) pic.addEventListener("change", () => {
-    const files = [...pic.files];
-    pic.value = "";
+  for (const pick of form.querySelectorAll("#picture, #file")) pick.addEventListener("change", () => {
+    const files = [...pick.files];
+    pick.value = "";
     if (files.length) addFiles(files, view.state.selection.from);
   });
   if (linker) {
@@ -658,6 +662,11 @@ function newState(text) {
   });
 }
 
+// clear keeps what's typed clear of the header and the bar, which stay over the text as it scrolls: ProseMirror only
+// knows the window. Read as it scrolls, as the bar grows with the link's row.
+const covered = () => (tools && mode === "rich" ? Math.max(0, parseFloat(getComputedStyle(tools).top) || 0) + tools.offsetHeight : 0);
+const clear = (gap) => ({ get top() { return covered() + gap; }, right: gap, bottom: 16, left: gap });
+
 // pasteText reads text pasted without its formatting as Markdown, so a piece of a note pasted in shows as it
 // should; pasted as plain text (⇧⌘V), it's lines of text.
 function pasteText(text, $context, plain) {
@@ -672,6 +681,8 @@ if (form && area) {
     state: newState(richText),
     nodeViews: { list_item: (n, v, getPos) => new Item(n, v, getPos), html_block: (n) => new Html(n) },
     attributes: { class: "doc rich", "aria-label": "Text", spellcheck: "true", autocapitalize: "sentences" },
+    scrollThreshold: clear(0),
+    scrollMargin: clear(5),
     clipboardTextParser: pasteText,
     clipboardTextSerializer: (slice) => {
       try { return fragmentText(slice.content); } catch { return slice.content.textBetween(0, slice.content.size, "\n\n"); }

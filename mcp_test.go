@@ -400,6 +400,11 @@ func TestMCPRead(t *testing.T) {
 	if text, isErr := l.call(key, "read_attachment", map[string]any{"note": "Work/Plan", "file": "attachments/a.txt"}); isErr || text != "plain words" {
 		t.Errorf("a text file: %v %q", isErr, text)
 	}
+	for _, file := range []string{"attachments/a.txt?v=2#top", "attachments/a.txt?ref=x/../s.png", "attachments/a.txt?ref=Notes.md", "<attachments/a.txt>"} {
+		if text, isErr := l.call(key, "read_attachment", map[string]any{"note": "Work/Plan", "file": file}); isErr || text != "plain words" {
+			t.Errorf("read_attachment %s: %v %v", file, text, isErr)
+		}
+	}
 	l.refused(key, "read_attachment", map[string]any{"note": "Work/Plan", "file": "attachments/evil.svg"}, "not a .svg")
 	l.refused(key, "read_attachment", map[string]any{"note": "Work/Plan", "file": "attachments/none.png"}, "There's no file")
 	l.refused(key, "read_attachment", map[string]any{"note": "Work/Plan", "file": "../../../etc/passwd.txt"}, "There's no file")
@@ -489,7 +494,44 @@ func TestMCPWrite(t *testing.T) {
 		t.Errorf("unset: %q", got)
 	}
 	l.refused(key, "set_note", map[string]any{"note": "Inbox/Idea", "color": "pink"}, "A color is one of")
-	l.refused(key, "set_note", map[string]any{"note": "Inbox/Idea"}, "needs pinned, color")
+	l.refused(key, "set_note", map[string]any{"note": "Inbox/Idea"}, "needs pinned, color or due")
+
+	// A due date: set, listed with the earliest first, read, and taken off.
+	var d struct{ Due string }
+	l.ok(key, "set_note", map[string]any{"note": "Inbox/Idea", "due": "2027-02-01"}, &d)
+	l.ok(key, "set_note", map[string]any{"note": "Work/Plan", "due": "2027-01-15"}, nil)
+	if got := l.note("Inbox/Idea.md"); d.Due != "2027-02-01" || !strings.HasPrefix(got, "---\ndue: 2027-02-01\n---\nAn idea") {
+		t.Errorf("due: %+v %q", d, got)
+	}
+	var dl struct {
+		Total int
+		Notes []struct{ Note, Due string }
+	}
+	l.ok(key, "list_notes", map[string]any{"due": true}, &dl)
+	if got := fmt.Sprint(dl); got != "{2 [{Work/Plan 2027-01-15} {Inbox/Idea 2027-02-01}]}" {
+		t.Errorf("the notes due: %s", got)
+	}
+	l.ok(key, "list_notes", map[string]any{"due": true, "notebook": "Inbox"}, &dl)
+	if got := fmt.Sprint(dl); got != "{1 [{Inbox/Idea 2027-02-01}]}" {
+		t.Errorf("the Inbox's notes due: %s", got)
+	}
+	l.ok(key, "search_notes", map[string]any{"query": "idea"}, &dl)
+	if len(dl.Notes) == 0 || dl.Notes[0].Due != "2027-02-01" {
+		t.Errorf("found: %+v", dl)
+	}
+	for _, bad := range []string{"15-01-2027", "2027-02-30", "Friday", "2027-01-15T10:00"} {
+		l.refused(key, "set_note", map[string]any{"note": "Inbox/Idea", "due": bad}, "A due date is a day")
+	}
+	l.ok(key, "set_note", map[string]any{"note": "Inbox/Idea", "pinned": false}, &d) // not named: the date stays
+	l.ok(key, "read_note", map[string]any{"note": "Inbox/Idea"}, &d)
+	if d.Due != "2027-02-01" {
+		t.Errorf("read: %+v", d)
+	}
+	l.ok(key, "set_note", map[string]any{"note": "Inbox/Idea", "due": "none"}, &d)
+	l.ok(key, "set_note", map[string]any{"note": "Work/Plan", "due": "none"}, nil)
+	if got := l.note("Inbox/Idea.md"); d.Due != "" || got != "An idea\n\nClaude's answer\n" {
+		t.Errorf("not due: %+v %q", d, got)
+	}
 
 	var tg struct {
 		Tags        []string
