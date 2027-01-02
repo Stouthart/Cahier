@@ -139,6 +139,23 @@ button { padding: 0; border: 0; background: none; color: inherit; font: inherit;
 
 .side-body > * { flex: none; } /* the folders keep their height: the sidebar scrolls, rather than squeeze them */
 
+/* The logo, at the foot of the sidebar's lists, just above Settings: the sidebar's full width, a card's, and its
+   height its own up to 150px; two gaps from the lists above, as groups stand apart, and two from Settings below
+   (its own and the foot's). Where the window is too low for all, it scrolls with the lists rather than take their
+   room. */
+.side-logo { margin-top: auto; padding: calc(2 * var(--gap)) 0 var(--gap); }
+
+.side-logo img, .logo-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 150px;
+  object-fit: contain;
+  object-position: left bottom;
+}
+
+.logo-preview { max-width: var(--tile); margin: 0 0 var(--gap); } /* in Settings: as wide as in the sidebar */
+
 /* The folders' name, as high as the first row of cards, --gap below the header as drawn (its letters start 5px
    into their 20px line, so its margin is that much less), and over the folders' pictures: the card's hairline and
    the rows' 8px in (9px). */
@@ -1091,6 +1108,10 @@ input[type="checkbox"] { width: 20px; height: 20px; margin: 0; accent-color: var
 .inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .inline.grow { flex: 1; flex-wrap: nowrap; min-width: 14rem; }
+
+.push { max-width: 100%; margin-left: auto; } /* right in its row: the logo's Remove, its file and Upload on the left */
+
+.below { margin-top: var(--gap); } /* a block below a row of forms: the logo's Show and Hide */
 
 .pill.primary { background: var(--accent); color: var(--on-accent); }
 

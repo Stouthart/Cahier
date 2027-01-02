@@ -1140,3 +1140,31 @@ func TestSetupFloodOneTry(t *testing.T) {
 		t.Errorf("the next address a second later: %d, want a wait", rec.Code)
 	}
 }
+
+// TestPasswordFileTightened: a password file others can read, as one restored from a backup can be, is its owner's
+// alone once Cahier starts.
+func TestPasswordFileTightened(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(file, []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(file, 0o644); err != nil { // whatever the umask
+		t.Fatal(err)
+	}
+	newAuth(file, nil)
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("after the start: %v, %v; want 0600", fi.Mode(), err)
+	}
+}
+
+// TestPasswordFolderLeftAlone: a folder named as the password file by mistake keeps its permissions.
+func TestPasswordFolderLeftAlone(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	newAuth(dir, nil)
+	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("after the start: %v, %v; want 0755", fi.Mode(), err)
+	}
+}

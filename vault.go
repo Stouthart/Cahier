@@ -59,10 +59,10 @@ func (e vaultError) Error() string { return string(e) }
 
 var (
 	errConflict = errors.New("the note changed since it was opened")
-	errExists   = vaultError("There's a note of that name in that folder already.")
+	errExists   = vaultError("There's a note of that name there already.")
 	errBadName  = vaultError("That name can't be used.")
-	errNotEmpty = vaultError("Only an empty folder can be removed: move or remove its notes first.")
-	errTaken    = vaultError("There's a folder of that name there already.")
+	errNotEmpty = vaultError("Only an empty notebook or section can be removed: move or remove its notes first.")
+	errTaken    = vaultError("There's a notebook or section of that name there already.")
 )
 
 // note is one .md file as the index has it. Once built it isn't changed: a new version of the file is a new note.
@@ -846,6 +846,9 @@ func (v *vault) create(dir, title, text string) (string, error) {
 	dir, ok := cleanDir(dir)
 	if !ok {
 		return "", errBadName
+	}
+	if len(text) > maxNote {
+		return "", errTooLarge
 	}
 	name := cmp.Or(fileName(title), untitled)
 	v.write.Lock()

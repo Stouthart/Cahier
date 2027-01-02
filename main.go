@@ -21,7 +21,7 @@ import (
 )
 
 // appVersion is Cahier's version, shown in Settings.
-const appVersion = "1.3"
+const appVersion = "1.4"
 
 func main() {
 	if runCommand(os.Args[1:]) { // cahier passwd
@@ -62,6 +62,12 @@ func main() {
 	w.secureCookies = *secureCookies
 	if w.key, err = openKey(filepath.Join(*data, "claude-key")); err != nil {
 		log.Fatal(err)
+	}
+	// The logo, in the data folder. Without it, the sidebar has none and Settings no Logo card.
+	if lg, err := openLogo(*data, false); err != nil {
+		log.Printf("logo: %v", err)
+	} else {
+		w.logo = lg
 	}
 	_, passwordID, err := w.auth.current()
 	if err != nil {
@@ -120,30 +126,4 @@ func main() {
 		log.Printf("HTTP shutdown: %v", err)
 		srv.Close()
 	}
-}
-
-// writeFile writes b to name by way of a file beside it, so a crash leaves the old one or the new one, never half;
-// for the password and the sessions, which live outside the notes.
-func writeFile(name string, b []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(name), ".cahier-write-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), name)
 }

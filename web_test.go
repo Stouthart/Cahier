@@ -243,9 +243,12 @@ func TestPages(t *testing.T) {
 	if body := l.do("GET", "/", nil, "", c).Body.String(); !strings.Contains(body, `action="/settings/view"`) {
 		t.Error("All has no View")
 	}
-	// Move to Trash is the editor's, not a note's page's.
-	if body := l.do("GET", "/n/Work/Plan", nil, "", c).Body.String(); strings.Contains(body, `action="/remove"`) {
-		t.Error("a note's page has Move to Trash")
+	// Move to Trash, with its key, is in the editor and, with the sidebar only (.desk), on a note's page.
+	for a, form := range map[string]string{"/n/Work/Plan": `<form class="desk" method="post" action="/remove">`, "/edit/Work/Plan": `<form method="post" action="/remove" id="trash">`} {
+		want := form + `<input type="hidden" name="note" value="Work/Plan"><button class="icon" accesskey="x" title="Move to Trash · ⌃⌥X"`
+		if body := l.do("GET", a, nil, "", c).Body.String(); !strings.Contains(body, want) || strings.Count(body, `action="/remove"`) != 1 {
+			t.Errorf("%s: no Move to Trash as it should be", a)
+		}
 	}
 	// A note's page runs share.js only.
 	if rec := l.do("GET", "/n/Work/Plan", nil, "", c); !strings.Contains(rec.Header().Get("Content-Security-Policy"), "script-src 'self';") ||
@@ -459,7 +462,7 @@ func TestNotebookErrors(t *testing.T) {
 	if !strings.Contains(loc, "err=full") {
 		t.Fatalf("removing a full notebook: %q", loc)
 	}
-	if page := l.do("GET", loc, nil, "", c).Body.String(); !strings.Contains(page, "Only an empty folder can be removed") {
+	if page := l.do("GET", loc, nil, "", c).Body.String(); !strings.Contains(page, "Only an empty notebook or section can be removed") {
 		t.Error("the problem isn't said")
 	}
 	if page := l.do("GET", "/notebooks?err=Your+session+ended.+Sign+in+at+evil.example", nil, "", c).Body.String(); strings.Contains(page, "evil.example") {

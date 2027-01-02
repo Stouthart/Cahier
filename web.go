@@ -51,6 +51,7 @@ type web struct {
 	gz            map[string][]byte // the static files of a text type, compressed once, by name
 	auth          *auth             // the login; nil: none, as in the tests that don't test it
 	key           *accessKey        // Claude's access key, for /mcp; nil: no /mcp, as in most tests
+	logo          *logoStore        // nil: no logo, and no Logo card in Settings
 	secureCookies bool
 }
 
@@ -81,6 +82,14 @@ type page struct {
 	Query    string
 	Settings bool // Settings or the notebooks page
 
+	// Settings' Logo card, and the sidebar's logo.
+	LogoCard bool   // while there's a place for the logo
+	LogoV    string // the logo's address, shown or not; "" for none
+	LogoOn   bool   // it shows in this browser
+	LogoIs   string // its type and size
+	LogoErr  string // what went wrong with a logo just sent or removed
+	Logo     string // the logo's address while it shows in the sidebar; "" for none
+
 	// The sidebar.
 	Books    []book
 	Total    int // every note
@@ -104,6 +113,7 @@ type page struct {
 	// A note, and its editor.
 	N       *noteView
 	Doc     template.HTML
+	Name    string // the title Add note fills in
 	Text    string
 	Ver     string
 	Folders []folderOpt
@@ -304,6 +314,8 @@ func (w *web) routes() http.Handler {
 	mux.HandleFunc("POST /attach/{note...}", w.attach)
 	mux.HandleFunc("GET /file/{file...}", w.file)
 	mux.HandleFunc("POST /new", w.newNote)
+	mux.HandleFunc("GET /add", w.add)
+	mux.HandleFunc("POST /add", w.addNote)
 	mux.HandleFunc("POST /tick", w.tick)
 	mux.HandleFunc("POST /pin", w.pin)
 	mux.HandleFunc("POST /color", w.color)
@@ -334,6 +346,12 @@ func (w *web) routes() http.Handler {
 		mux.HandleFunc("POST /setup", w.setup)
 		mux.HandleFunc("POST /logout", w.logout)
 		mux.HandleFunc("POST /settings/password", w.changePassword)
+	}
+	if w.logo != nil {
+		mux.HandleFunc("POST /settings/logo", w.uploadLogo)
+		mux.HandleFunc("POST /settings/logo/show", w.showLogo)
+		mux.HandleFunc("POST /settings/logo/remove", w.removeLogo)
+		mux.HandleFunc("GET /logo", w.serveLogo)
 	}
 	files := http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("v") == w.assetHash {
@@ -371,14 +389,14 @@ func (w *web) routes() http.Handler {
 const maxForm = 64 << 10
 
 // limitForms reads every posted form whole before its handler does, as Courant's smallForms: 64 KB at most, but a
-// note's text (the editor's), which may be maxNote and more as a form encodes it, and an upload and /mcp's JSON,
-// which their handlers read themselves.
+// note's text (Add or Edit), which may be maxNote and more as a form encodes it, and an upload, the logo's too, and
+// /mcp's JSON, which their handlers read themselves.
 func limitForms(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/attach/") && r.URL.Path != "/mcp" { // mcp reads its own
+		if r.Method == http.MethodPost && !strings.HasPrefix(r.URL.Path, "/attach/") && r.URL.Path != "/settings/logo" && r.URL.Path != "/mcp" {
 			limit := int64(maxForm)
-			if strings.HasPrefix(r.URL.Path, "/edit/") {
-				limit = 3*maxNote + maxForm // %XX for each byte at worst
+			if r.URL.Path == "/add" || strings.HasPrefix(r.URL.Path, "/edit/") {
+				limit = 6*maxNote + maxForm // a textarea's LF can travel as %0D%0A
 			}
 			r.Body = http.MaxBytesReader(rw, r.Body, limit)
 			err := r.ParseForm()
@@ -815,15 +833,21 @@ func (w *web) editPage(rw http.ResponseWriter, r *http.Request, n *note, text, v
 		Back: noteAddr(n.Path), Err: problem, Colors: colors} // the trail: its title alone, as on its page
 	w.side(&p)
 	p.N = w.view(n)
-	p.Folders = []folderOpt{{Dir: "", Label: "No notebook", On: n.Dir == ""}}
-	for _, d := range w.v.folderList() {
-		p.Folders = append(p.Folders, folderOpt{Dir: d, Label: strings.ReplaceAll(d, "/", " › "), On: d == n.Dir})
-	}
+	p.Folders = w.folderOpts(n.Dir)
 	var b [16]byte
 	rand.Read(b[:])
 	p.Nonce = base64.RawStdEncoding.EncodeToString(b[:])
 	rw.Header().Set("Content-Security-Policy", fmt.Sprintf(editCSP, p.Nonce))
 	w.renderStatus(rw, r, "edit", p, status)
+}
+
+// folderOpts are the notebooks and sections to choose from, on chosen.
+func (w *web) folderOpts(on string) []folderOpt {
+	opts := []folderOpt{{Dir: "", Label: "No notebook", On: on == ""}}
+	for _, d := range w.v.folderList() {
+		opts = append(opts, folderOpt{Dir: d, Label: strings.ReplaceAll(d, "/", " › "), On: d == on})
+	}
+	return opts
 }
 
 // save writes the editor's text, if the note is still as it was opened (ver). The script's saves (X-Cahier-Save)
@@ -1429,8 +1453,8 @@ func (w *web) removeBook(rw http.ResponseWriter, r *http.Request) {
 	w.bookAnswer(rw, r, open, "removed", err)
 }
 
-// settings is the Settings page: the notes in numbers and the way to the notebooks, View, Appearance, Security and
-// the keys.
+// settings is the Settings page: the notes in numbers and the way to the notebooks, View, Sort, Appearance, the Logo,
+// Security, Claude and the keys.
 func (w *web) settings(rw http.ResponseWriter, r *http.Request) {
 	p, err := w.settingsPage(r)
 	if err != nil {
@@ -1446,8 +1470,11 @@ func (w *web) settingsPage(r *http.Request) (page, error) {
 	if r.URL.Query().Has("back") {
 		p.Back = localPath(r.URL.Query().Get("back"))
 	}
-	if q := r.URL.Query(); q.Has("pw") {
+	// What went wrong with the logo, or came of the password, said once: the forms come back without it.
+	if q := r.URL.Query(); q.Has("pw") || q.Has("err") {
+		p.LogoErr = logoErrs[q.Get("err")]
 		p.Sec.Note, p.Sec.Err = pwMessage(q.Get("pw"), q.Get("n"))
+		q.Del("err")
 		q.Del("pw")
 		q.Del("n")
 		p.Here = "/settings"
@@ -1462,6 +1489,12 @@ func (w *web) settingsPage(r *http.Request) (page, error) {
 			return p, err
 		}
 		p.Sec.Browsers = w.auth.ss.count(id, w.auth.now())
+	}
+	if w.logo != nil {
+		p.LogoCard = true
+		if s := w.logo.get(); s.File != "" {
+			p.LogoV, p.LogoOn, p.LogoIs = "/logo?v="+s.V, !logoHidden(r), logoKind(s)
+		}
 	}
 	if w.key != nil {
 		p.Claude.On = true
@@ -1562,6 +1595,34 @@ func toSettings(r *http.Request) string {
 	return "/settings"
 }
 
+// logoDone goes back to Settings after a logo's form, with the code of what went wrong (logoErrs), or "": in the address
+// as ?err=…, so a reload doesn't send the file again.
+func (w *web) logoDone(rw http.ResponseWriter, r *http.Request, code string) {
+	http.Redirect(rw, r, logoBack(r, code), http.StatusSeeOther)
+}
+
+// logoBack is where a logo form goes back to: Settings as it was opened, at the Logo card, with what went wrong
+// (logoErrs) when something did.
+func logoBack(r *http.Request, code string) string {
+	u, err := url.Parse(toSettings(r))
+	if err != nil {
+		u = &url.URL{Path: "/settings"}
+	}
+	if code != "" {
+		q := u.Query()
+		q.Set("err", code)
+		u.RawQuery = q.Encode()
+	}
+	u.Fragment = "logo"
+	return localPath(u.String()) // parsed and written again, /%2F… can come out as //…
+}
+
+// logoHidden is the browser's Show or Hide for the logo: hidden while its cookie says so; shown, the default, without.
+func logoHidden(r *http.Request) bool {
+	c, err := r.Cookie("logo")
+	return err == nil && c.Value == "hide"
+}
+
 func listView(r *http.Request) bool {
 	c, err := r.Cookie("view")
 	return err == nil && c.Value == "list"
@@ -1610,6 +1671,11 @@ func (w *web) render(rw http.ResponseWriter, r *http.Request, name string, p pag
 
 func (w *web) renderStatus(rw http.ResponseWriter, r *http.Request, name string, p page, status int) {
 	p.V, p.Theme = w.assetHash, theme(r)
+	if w.logo != nil && !logoHidden(r) { // the sidebar's logo, unless this browser hides it
+		if s := w.logo.get(); s.File != "" {
+			p.Logo = "/logo?v=" + s.V
+		}
+	}
 	if p.Here == "" {
 		p.Here = r.URL.RequestURI()
 	}

@@ -440,14 +440,19 @@ func describe(n *note, b []byte, exists func(string) bool) {
 			}
 		case *ast.Text:
 			t := x.Segment.Value(src)
+			prose.Write(t) // as written: the backslash keeps a literal \#word from being a tag
+			t = asShown(x, t)
 			plain.Write(t)
 			shown.Write(t)
-			prose.Write(t)
 			if x.SoftLineBreak() || x.HardLineBreak() {
 				plain.WriteByte(' ')
 				shown.WriteByte(' ')
 				prose.WriteByte(' ')
 			}
+		case *ast.AutoLink: // a bare address, or one in < >
+			plain.Write(x.Label(src))
+			shown.Write(x.Label(src))
+			prose.WriteByte('.') // no tag in it or right after it, and one right before it ends there
 		case *ast.String:
 			plain.Write(x.Value)
 			shown.Write(x.Value)
@@ -474,7 +479,9 @@ func nodeText(nd ast.Node, src []byte) []byte {
 		if entering {
 			switch x := c.(type) {
 			case *ast.Text:
-				b.Write(x.Segment.Value(src))
+				b.Write(asShown(x, x.Segment.Value(src)))
+			case *ast.AutoLink:
+				b.Write(x.Label(src))
 			case *ast.String:
 				b.Write(x.Value)
 			}
@@ -482,6 +489,14 @@ func nodeText(nd ast.Node, src []byte) []byte {
 		return ast.WalkContinue, nil
 	})
 	return b.Bytes()
+}
+
+// asShown is a text's words t without the backslashes that only say a sign is itself; in code they're its own.
+func asShown(x *ast.Text, t []byte) []byte {
+	if x.IsRaw() || bytes.IndexByte(t, '\\') < 0 {
+		return t
+	}
+	return util.UnescapePunctuations(t)
 }
 
 // taskText is what a checkbox's line says, after the box.

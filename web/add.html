@@ -1,0 +1,20 @@
+{{/* What another app or a bookmark shares to Cahier (add.go), filled in: nothing is saved until Save, which makes the
+   note and goes to it. One card, a plain form: no script. */}}
+{{define "add"}}{{template "top" .}}
+<header class="bar"><div class="in">
+<div class="lead">{{template "home"}}<a class="icon desk" href="{{.Back}}" title="Don't save" aria-label="Don't save">{{template "i-back"}}</a><h1>{{template "trail" .}}<span class="title">{{.Title}}</span></h1></div>
+<div class="actions">{{template "gear" .}}</div>
+</div></header>
+<main class="cards" id="main" tabindex="-1">
+<form class="section stack" id="add" method="post" action="/add">
+{{with .Err}}<p class="note err" role="alert">{{.}}</p>{{end}}
+<label class="field"><span>Title</span><input type="text" name="title" value="{{.Name}}" maxlength="120" required></label>
+<div class="field"><label for="folder">Notebook</label><span class="pick"><select id="folder" name="folder">
+{{range .Folders}}<option value="{{.Dir}}"{{if .On}} selected{{end}}>{{.Label}}</option>
+{{end}}</select>{{template "i-expand"}}</span></div>
+<label class="field"><span>Text</span><textarea name="text" spellcheck="true">
+{{.Text}}</textarea></label>
+<button class="pill primary">Save</button>
+</form>
+</main>
+{{template "bottom" .}}{{end}}

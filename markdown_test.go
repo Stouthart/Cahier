@@ -343,3 +343,26 @@ func TestRebaseKeepsPage(t *testing.T) {
 	}
 	moves.Wait()
 }
+
+// TestIndexAsShown checks that a card, search and Todo have a note's words as its page shows them: bare addresses in,
+// the backslashes before signs out, but not those in code; and that neither makes a tag.
+func TestIndexAsShown(t *testing.T) {
+	var n note
+	describe(&n, []byte("- [ ] mail a@b.nl \\#ai, www.nos.nl\n\nSee https://nos.nl/x#top or a@b.nl#no or <https://b.nl>: \\*C\\#\\* C:\\dir `a\\*b`\n"),
+		func(string) bool { return false })
+	if want := "mail a@b.nl #ai, www.nos.nl"; len(n.Tasks) != 1 || n.Tasks[0].Text != want {
+		t.Errorf("Todo has %+v, want %q", n.Tasks, want)
+	}
+	want := "mail a@b.nl #ai, www.nos.nl See https://nos.nl/x#top or a@b.nl#no or https://b.nl: *C#* C:\\dir a\\*b"
+	if n.Excerpt != want {
+		t.Errorf("the card has\n%q, want\n%q", n.Excerpt, want)
+	}
+	if !strings.Contains(n.Plain, "https://nos.nl/x#top") || !strings.Contains(n.Plain, "*c#*") || len(n.Tags) != 0 {
+		t.Errorf("search has %q, tags %q", n.Plain, n.Tags)
+	}
+	n = note{}
+	describe(&n, []byte("#work<https://example.org> #<https://example.org> <https://example.org>#no a@b.nl#no #ok\n"), func(string) bool { return false })
+	if want := []string{"ok", "work"}; !slices.Equal(n.Tags, want) {
+		t.Errorf("beside addresses: tags %q, want %q", n.Tags, want)
+	}
+}

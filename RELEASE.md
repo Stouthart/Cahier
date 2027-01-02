@@ -1,8 +1,18 @@
-<!-- 1.3 - Copyright (C) 2026 Stouthart. MIT License. -->
+<!-- 1.4 - Copyright (C) 2026 Stouthart. MIT License. -->
 
 # Release notes
 
 Highlights per version, newest first.
+
+## 1.4 - January 2027
+
+- **Sharing into Cahier:** an address such as `/add?url=…&title=…&source=…&summary=…&image=…`, from a feed reader's share setting or a bookmark, opens a new page, **Add note**, with the article filled in: its title, its link and source, its picture (which stays on its site), and its summary as a quote. Choose a notebook (the Inbox, or the one in `&folder=…`), add to the text, and press **Save**. Opening the address saves nothing, so no other site can write a note, and what comes in shows as it reads, without making formatting or tags.
+- **Addresses on cards and in search:** a bare web or mail address in a note now shows on its card and is found by search; both left it out. A sign written with a backslash, such as `\#word`, shows without it there and in Todo, as on the note's page.
+- **Move to Trash** is on a note's page too, where the sidebar shows, and has a key there and in the editor: ⌃⌥X.
+- **Apply**, no longer Save, is the button beside a note's title, notebook and due date in the editor: the text saves by itself.
+- **Your own logo:** Settings has a **Logo** card beside the sidebar: upload a PNG, JPEG, WebP or SVG of up to 2 MB, and it shows at the sidebar's foot, above Settings. Each browser shows or hides it for itself.
+- **The password file** is made readable by its owner alone at every start, if it was left more open.
+- **Small fixes:** without the sidebar, as on a phone, Settings comes last in the Trash's header, after Empty. Messages about a notebook or a section call it that, not a folder.
 
 ## 1.3 - January 2027
 

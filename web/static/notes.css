@@ -373,6 +373,24 @@ html:has(.editor.live) { scroll-padding-top: calc(var(--head) + 66px + var(--gap
   .editor { --rest: 213px; }
 }
 
+/* Add note's text: a field as the others, as tall as what's in it where the browser can (field-sizing). */
+#add textarea {
+  width: 100%;
+  min-height: 12rem;
+  max-height: max(12rem, 50dvh); /* a longer text scrolls in it, so Save stays in sight */
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+  resize: vertical;
+  field-sizing: content;
+}
+
+#add textarea:focus { outline: 2px solid var(--accent-text); outline-offset: -1px; }
+
 /* The rich editor: the note page's text (.doc) where it's typed, with what ProseMirror needs of its own. */
 .editor .rich { display: flow-root; min-height: var(--room); padding: var(--gap); outline: none; caret-color: var(--accent-text); }
 
@@ -429,7 +447,7 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .editor .cm-editor { padding: 0 var(--gap) var(--gap); font-size: 14px; line-height: 1.6; }
 
 /* On a phone or tablet the text stays 16px: under it, Safari zooms in on the box as it's typed in. */
-@supports (-webkit-touch-callout: none) { .editor textarea, .editor .cm-editor { font-size: 16px; } }
+@supports (-webkit-touch-callout: none) { .editor textarea, .editor .cm-editor, #add textarea { font-size: 16px; } }
 
 .editor .cm-editor.cm-focused { outline: none; }
 

@@ -43,7 +43,7 @@
 {{define "trash"}}{{template "top" .}}
 <header class="bar"><div class="in">
 <div class="lead">{{template "home"}}<h1 class="saved">{{template "trail" .}}<span class="title">Trash</span>{{with .Trashed}}<span class="count">{{num (len .)}} {{if eq (len .) 1}}note{{else}}notes{{end}}</span>{{end}}</h1></div>
-<div class="actions">{{template "gear" .}}{{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}{{if or .Trashed .BinKept}}<a class="pill danger" href="/trash/empty" title="Empty the Trash: deletes its notes for good">Empty</a>{{end}}</div>
+<div class="actions">{{with .PrevChip}}<a class="shortcut" href="{{.}}" accesskey="j" tabindex="-1">Previous</a>{{end}}{{if or .Trashed .BinKept}}<a class="pill danger" href="/trash/empty" title="Empty the Trash: deletes its notes for good">Empty</a>{{end}}{{template "gear" .}}</div>
 {{template "chips" .}}
 </div></header>
 <main class="cards" id="main" tabindex="-1">

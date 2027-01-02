@@ -2,7 +2,7 @@
    below: a button each, no script). The header: the way back, the note's title alone in the trail (no folder), and on
    the right Edit and one capsule of Share (share.js, where the browser can share files: the system's share sheet,
    with the note's pictures) and Pin (green while pinned, as Courant's hearts). On a phone (.wide) Share goes, left to
-   the card's swipe; Pin stays. Move to Trash is the editor's. Under the card, when it was edited, its words, its
+   the card's swipe; Pin stays. Last, Move to Trash (⌃⌥X), with the sidebar only (.desk): else it's the editor's. Under the card, when it was edited, its words, its
    due date and its tags. */}}
 {{define "note"}}{{template "top" .}}
 <header class="bar"><div class="in">
@@ -11,6 +11,7 @@
 {{if not .N.Big}}<a class="icon" href="{{.N.EditAddr}}" accesskey="e" title="Edit · ⌃⌥E" aria-label="Edit">{{template "i-edit"}}</a>{{end}}
 <div class="capsule">{{if and .Doc (not .N.Big)}}<button type="button" class="icon share wide" data-note="{{.N.Addr}}" title="Share" aria-label="Share" hidden>{{template "i-share"}}</button>{{end}}
 <form method="post" action="/pin"><input type="hidden" name="note" value="{{.N.Key}}"><input type="hidden" name="on" value="{{if .N.Pinned}}0{{else}}1{{end}}"><input type="hidden" name="back" value="{{.Here}}"><button class="icon pin{{if .N.Pinned}} on{{end}}" accesskey="i" aria-pressed="{{if .N.Pinned}}true{{else}}false{{end}}" title="{{if .N.Pinned}}Unpin{{else}}Pin{{end}} · ⌃⌥I" aria-label="Pin">{{template "i-pin"}}</button></form></div>
+<form class="desk" method="post" action="/remove"><input type="hidden" name="note" value="{{.N.Key}}"><button class="icon" accesskey="x" title="Move to Trash · ⌃⌥X" aria-label="Move to Trash">{{template "i-delete"}}</button></form>
 {{template "gear" .}}
 </div>
 </div></header>

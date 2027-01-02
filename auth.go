@@ -160,6 +160,7 @@ type auth struct {
 }
 
 func newAuth(file string, ss *sessions) *auth {
+	tighten(file)
 	var b [16]byte
 	rand.Read(b[:])
 	return &auth{file: file, ss: ss, now: time.Now, setup: hex.EncodeToString(b[:]), fails: map[string]*failure{},

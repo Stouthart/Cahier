@@ -41,7 +41,8 @@
 
 {{/* The sidebar, as Courant's: the app's icon and name, the Notebooks card (All, the Inbox, each notebook with its
    count of notes, and under one with sections those, which its chevron shows or hides: a checkbox of its own, no
-   script), the Lists card (the tags, Pinned, Due, Todo, Trash), and Settings at the foot with the version. */}}
+   script), the Lists card (the tags, Pinned, Due, Todo, Trash), the logo, when one is uploaded and shown,
+   and Settings at the foot with the version. */}}
 {{define "side"}}<aside class="side">
 <div class="side-head"><a class="brand" href="/" title="All · ⌃⌥H">{{template "mark" "side"}}Cahier</a></div>
 <div class="side-body">
@@ -55,7 +56,8 @@
 {{end}}{{end}}</nav>
 <p class="lname">Lists</p>
 {{template "lists" (dict "P" . "ID" "side" "Tags" true)}}
-</div>
+{{with .Logo}}<div class="side-logo"><img src="{{.}}" alt="Logo"></div>
+{{end}}</div>
 <div class="side-foot"><a class="shortcut" href="{{.SettingsLink}}" accesskey="," tabindex="-1">Settings</a><a{{if .Settings}} class="on"{{if ne .Path "/settings"}} aria-current="true"{{end}}{{end}} href="{{.SettingsLink}}" title="{{if eq .Path "/settings"}}Close Settings{{else}}Settings{{end}} · ⌃⌥,"><span class="art">{{template "i-settings"}}</span><span class="txt"><span class="t">Settings</span><span class="meta">Cahier {{version}}</span></span></a></div>
 </aside>{{end}}
 

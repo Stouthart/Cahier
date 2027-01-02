@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "cahier",
   "display_name": "Cahier",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Your Cahier notes in Claude: search, read, write and tag them.",
   "long_description": "Claude reads and writes the notes in your own Cahier, over HTTPS, with an access key made in Cahier's Settings › Claude: it searches and lists them and your open tasks, reads a note and its pictures, creates notes, adds to them, changes a passage or replaces their text, ticks checkboxes, pins, colors, tags, renames and moves them, and moves a note to the Trash or restores it. Before replacing a passage or a whole note, Cahier keeps a copy in the Trash as \"Title (before Claude)\" unless an earlier copy still covers that change. It can't delete a note for good, empty the Trash, or change notebooks.",
   "author": {
